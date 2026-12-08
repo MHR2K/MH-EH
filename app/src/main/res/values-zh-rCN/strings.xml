@@ -1316,5 +1316,13 @@
     <string name="subscription_digest_change_date">选择其他日期</string>
     <string name="subscription_digest_snackbar_done">%1$s 订阅日精选已就绪 (共 %2$d 部)</string>
     <string name="subscription_digest_view">查看</string>
+    <string name="download_range">指定页面下载</string>
+    <string name="download_range_dialog_title">指定页面下载</string>
+    <string name="download_range_dialog_message">画廊共 %1$d 页。请输入要下载的页码或区间（如 1-10, 15, 20-30）：</string>
+    <string name="download_range_dialog_hint">例如：1-10, 15, 20-30</string>
+    <string name="download_range_selected_count">已选 %1$d 页</string>
+    <string name="download_range_invalid">请输入有效的页码范围</string>
+    <string name="download_range_started">已开始下载（共 %1$d 页）</string>
+    <string name="page_original_prefix">原第 %1$d 页</string>
 
 </resources>

@@ -111,6 +111,8 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
     private int mCurrentEndPage = -1;
     // Pending endPage for partial downloads, keyed by gid
     private final HashMap<Long, Integer> mPendingEndPages = new HashMap<>();
+    // Pending selectedPages for custom page range downloads, keyed by gid
+    private final HashMap<Long, int[]> mPendingSelectedPages = new HashMap<>();
     // Cache of recently deleted DownloadInfo, so user edits (title, titleJpn, etc.) survive remove+re-add
     private final HashMap<Long, DownloadInfo> mDeletedInfoCache = new HashMap<>();
 
@@ -505,11 +507,16 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
         // Get download from wait list
         if (!mWaitList.isEmpty()) {
             DownloadInfo info = mWaitList.removeFirst();
+            int[] selectedPages = mPendingSelectedPages.remove(info.gid);
+            if (selectedPages == null) {
+                selectedPages = EhApplication.getSpiderInfoRepository(mContext).getPendingPages(info.gid);
+            }
             int endPage = mPendingEndPages.containsKey(info.gid) ? mPendingEndPages.remove(info.gid) : -1;
             mCurrentEndPage = endPage;
             final int ep = endPage;
-            new Thread(() -> ensureLocalScaffold(info, ep), "Scaffold-" + info.gid).start();
-            SpiderQueen spider = SpiderQueen.obtainSpiderQueen(mContext, info, SpiderQueen.MODE_DOWNLOAD, endPage);
+            final int[] sp = selectedPages;
+            new Thread(() -> ensureLocalScaffold(info, sp, ep), "Scaffold-" + info.gid).start();
+            SpiderQueen spider = SpiderQueen.obtainSpiderQueen(mContext, info, SpiderQueen.MODE_DOWNLOAD, selectedPages, endPage);
             mCurrentTask = info;
             mCurrentSpider = spider;
             spider.addOnSpiderListener(this);
@@ -521,7 +528,11 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
             GalleryLogManager.getInstance(mContext).logDownloadStart(info, originState != null ? originState : DownloadInfo.STATE_WAIT, info.finished > 0);
             info.speed = -1;
             info.remaining = -1;
-            info.total = -1;
+            if (selectedPages != null && selectedPages.length > 0) {
+                info.total = selectedPages.length;
+            } else {
+                info.total = -1;
+            }
             info.finished = 0;
             info.downloaded = 0;
             info.legacy = -1;
@@ -547,7 +558,7 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
      * Ensure download directory and a minimal .ehviewer file exist even if the remote gallery is gone.
      * This only relies on stored metadata in DownloadInfo and does not touch the network.
      */
-    private void ensureLocalScaffold(@NonNull DownloadInfo info, int endPage) {
+    private void ensureLocalScaffold(@NonNull DownloadInfo info, @Nullable int[] selectedPages, int endPage) {
         // Without gid/token/pages we can't build a valid spider info file.
         if (info.gid <= 0 || info.token == null || info.pages <= 0) {
             return;
@@ -561,6 +572,11 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
             com.hippo.unifile.UniFile dir = spiderDen.getDownloadDir();
             if (dir == null) {
                 return;
+            }
+
+            if (selectedPages != null && selectedPages.length > 0) {
+                EhApplication.getSpiderInfoRepository(mContext)
+                        .savePendingPages(info.gid, info.token, info.pages, selectedPages);
             }
 
             if (dir.findFile(SpiderQueen.SPIDER_INFO_FILENAME) != null) {
@@ -686,6 +702,17 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
     }
 
     void startDownload(GalleryInfo galleryInfo, @Nullable String label, int endPage) {
+        startDownload(galleryInfo, label, null, endPage);
+    }
+
+    void startDownload(GalleryInfo galleryInfo, @Nullable String label, @Nullable int[] selectedPages, int endPage) {
+        if (selectedPages != null && selectedPages.length > 0) {
+            mPendingSelectedPages.put(galleryInfo.gid, selectedPages);
+            DownloadInfo existing = mAllInfoMap.get(galleryInfo.gid);
+            if (existing != null && galleryInfo.pages > existing.pages) {
+                existing.pages = galleryInfo.pages;
+            }
+        }
         if (endPage > 0) {
             mPendingEndPages.put(galleryInfo.gid, endPage);
         }
@@ -1147,6 +1174,8 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
         mGalleryRetryMap.remove(gid);
         m509Gids.remove(gid);
         mOriginStateBeforeWaitMap.remove(gid);
+        mPendingEndPages.remove(gid);
+        mPendingSelectedPages.remove(gid);
         if (info != null) {
             GalleryLogManager.getInstance(mContext).logItemDelete(info.gid, info.title, oldState, "从下载列表移除");
             // Cache info before deletion so user edits survive remove+re-add
@@ -1154,6 +1183,7 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
 
             // Remove from DB
             EhDB.removeDownloadInfo(info.gid);
+            EhApplication.getSpiderInfoRepository(mContext).clearPageMappings(info.gid);
             FavCountStore.remove(info.gid);
             NewVersionStore.remove(info.gid);
             com.hippo.ehviewer.smb.SmbStorageTracker.INSTANCE.markLocal(info.gid);
@@ -1209,6 +1239,7 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
 
             // Remove from DB
             EhDB.removeDownloadInfo(info.gid);
+            EhApplication.getSpiderInfoRepository(mContext).clearPageMappings(info.gid);
             com.hippo.ehviewer.smb.SmbStorageTracker.INSTANCE.markLocal(info.gid);
             // 更新存储位置缓存：删除后状态未知
             StorageDetector.updateCache(info.gid, StorageDetector.StorageLocation.UNKNOWN);
@@ -1301,6 +1332,8 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
         mGalleryRetryMap.remove(gid);
         m509Gids.remove(gid);
         mOriginStateBeforeWaitMap.remove(gid);
+        mPendingEndPages.remove(gid);
+        mPendingSelectedPages.remove(gid);
         // Check current task
         if (mCurrentTask != null && mCurrentTask.gid == gid) {
             // Stop current
@@ -1756,7 +1789,11 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                     if (info == null) {
                         Log.e(TAG, "Current task is null, but it should not be");
                     } else {
-                        info.total = (mCurrentEndPage > 0) ? Math.min(mPages, mCurrentEndPage) : mPages;
+                        if (mCurrentSpider != null && mCurrentSpider.hasSelectedPages()) {
+                            info.total = mCurrentSpider.getSelectedPagesCount();
+                        } else {
+                            info.total = (mCurrentEndPage > 0) ? Math.min(mPages, mCurrentEndPage) : mPages;
+                        }
                         List<DownloadInfo> list = getInfoListForLabel(info.label);
                         if (list != null) {
                             for (DownloadInfoListener l : mDownloadInfoListeners) {
@@ -1828,13 +1865,12 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                     mCurrentTask = null;
                     SpiderQueen spider = mCurrentSpider;
                     mCurrentSpider = null;
-                    // Release spider
-                    if (spider != null) {
-                        spider.removeOnSpiderListener(DownloadManager.this);
-                        SpiderQueen.releaseSpiderQueen(spider, SpiderQueen.MODE_DOWNLOAD);
-                    }
                     // Check null
                     if (info == null || spider == null) {
+                        if (spider != null) {
+                            spider.removeOnSpiderListener(DownloadManager.this);
+                            SpiderQueen.releaseSpiderQueen(spider, SpiderQueen.MODE_DOWNLOAD);
+                        }
                         Log.e(TAG, "Current stuff is null, but it should not be");
                         break;
                     }
@@ -1846,13 +1882,36 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                     info.total = mTotal;
                     info.legacy = mTotal - mFinished;
                     // For partial downloads, treat as complete if all requested pages downloaded
-                    if (info.legacy > 0 && endPage > 0 && mFinished >= endPage) {
+                    if (spider.hasSelectedPages()) {
+                        if (mFinished >= spider.getSelectedPagesCount()) {
+                            info.legacy = 0;
+                            info.total = spider.getSelectedPagesCount();
+                        }
+                    } else if (info.legacy > 0 && endPage > 0 && mFinished >= endPage) {
                         info.legacy = 0;
                         info.pages = endPage;
                         info.total = endPage;
                     }
                     boolean autoRetry = false;
                     if (info.legacy == 0) {
+                        if (spider.hasSelectedPages()) {
+                            int count = spider.getSelectedPagesCount();
+                            SpiderInfo sInfo = spider.getSpiderInfo();
+                            int originalTotal = sInfo != null && sInfo.pages > 0 ? sInfo.pages : spider.size();
+                            if (originalTotal <= 0) {
+                                originalTotal = info.pages;
+                            }
+                            info.pages = count;
+                            info.total = count;
+                            info.finished = count;
+                            mPendingSelectedPages.remove(info.gid);
+
+                            UniFile downloadDir = SpiderDen.getGalleryDownloadDir(info);
+                            // 更新 SpiderInfo（改 pages 为选定页数并重映射 Token，同时持久化映射至 spider_info.db）
+                            spider.postProcessSelectedPagesCompletion(downloadDir);
+                            // 清理旧的网络图片缓存，防止旧页码缓存污染新连续索引
+                            SpiderDen.removeAllCacheForGid(info.gid, originalTotal);
+                        }
                         mGalleryRetryMap.remove(info.gid);
                         mOriginStateBeforeWaitMap.remove(info.gid);
                         info.state = DownloadInfo.STATE_FINISH;
@@ -1868,6 +1927,9 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                             mGalleryRetryMap.put(info.gid, retryCount + 1);
                             mOriginStateBeforeWaitMap.put(info.gid, DownloadInfo.STATE_DOWNLOAD);
                             info.state = DownloadInfo.STATE_WAIT;
+                            if (spider.hasSelectedPages()) {
+                                mPendingSelectedPages.put(info.gid, spider.getSelectedPages());
+                            }
                             if (endPage > 0) {
                                 mPendingEndPages.put(info.gid, endPage);
                             }
@@ -1883,6 +1945,10 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                             GalleryLogManager.getInstance(mContext).logDownloadFailed(info, got509 ? "509 Bandwidth Exceeded" : "未完成页数: " + info.legacy);
                         }
                     }
+
+                    // Release spider AFTER post-processing is complete
+                    spider.removeOnSpiderListener(DownloadManager.this);
+                    SpiderQueen.releaseSpiderQueen(spider, SpiderQueen.MODE_DOWNLOAD);
                     // Update in DB
                     EhDB.putDownloadInfo(info);
                     // Notify

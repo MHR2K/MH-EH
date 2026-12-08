@@ -11,6 +11,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.hippo.database.MSQLiteBuilder;
+import com.hippo.ehviewer.util.PageMappingHelper;
 import com.hippo.util.SqlUtils;
 
 import org.json.JSONObject;
@@ -27,8 +28,10 @@ class SpiderInfoDatabase {
 	private static final String COLUMN_PTOKEN_JSON = "PTOKEN_JSON";
 	private static final String COLUMN_UPDATED_AT = "UPDATED_AT";
 	private static final String COLUMN_SOURCE = "SOURCE";
+	private static final String COLUMN_ORIGINAL_PAGES = "ORIGINAL_PAGES";
+	private static final String COLUMN_PENDING_PAGES = "PENDING_PAGES";
 
-	private static final int DB_VERSION = 1;
+	private static final int DB_VERSION = 2;
 	private static final String DB_NAME = "spider_info.db";
 
 	private final SQLiteOpenHelper helper;
@@ -36,7 +39,7 @@ class SpiderInfoDatabase {
 
 	SpiderInfoDatabase(@NonNull Context context) {
 		helper = new MSQLiteBuilder()
-				.version(DB_VERSION)
+				.version(1)
 				.createTable(TABLE_NAME, COLUMN_GID, long.class)
 				.insertColumn(TABLE_NAME, COLUMN_TOKEN, String.class)
 				.insertColumn(TABLE_NAME, COLUMN_START_PAGE, int.class)
@@ -46,6 +49,9 @@ class SpiderInfoDatabase {
 				.insertColumn(TABLE_NAME, COLUMN_PTOKEN_JSON, String.class)
 				.insertColumn(TABLE_NAME, COLUMN_UPDATED_AT, long.class)
 				.insertColumn(TABLE_NAME, COLUMN_SOURCE, String.class)
+				.version(DB_VERSION)
+				.insertColumn(TABLE_NAME, COLUMN_ORIGINAL_PAGES, String.class)
+				.insertColumn(TABLE_NAME, COLUMN_PENDING_PAGES, String.class)
 				.build(context.getApplicationContext(), DB_NAME, DB_VERSION);
 		db = helper.getWritableDatabase();
 	}
@@ -66,6 +72,8 @@ class SpiderInfoDatabase {
 			info.previewPages = SqlUtils.getInt(cursor, COLUMN_PREVIEW_PAGES, -1);
 			info.previewPerPage = SqlUtils.getInt(cursor, COLUMN_PREVIEW_PER_PAGE, -1);
 			info.pTokenMap = parsePTokenMap(SqlUtils.getString(cursor, COLUMN_PTOKEN_JSON, "{}"));
+			info.originalPages = PageMappingHelper.decodePages(SqlUtils.getString(cursor, COLUMN_ORIGINAL_PAGES, null));
+			info.pendingPages = PageMappingHelper.decodePages(SqlUtils.getString(cursor, COLUMN_PENDING_PAGES, null));
 			return info;
 		} finally {
 			if (cursor != null) {
@@ -76,7 +84,6 @@ class SpiderInfoDatabase {
 
 	synchronized void upsert(@NonNull SpiderInfo info, @NonNull String source) {
 		ContentValues values = new ContentValues();
-		values.put(COLUMN_GID, info.gid);
 		values.put(COLUMN_TOKEN, info.token);
 		values.put(COLUMN_START_PAGE, info.startPage);
 		values.put(COLUMN_PAGES, info.pages);
@@ -86,7 +93,57 @@ class SpiderInfoDatabase {
 		// values.put(COLUMN_PTOKEN_JSON, toJson(info.pTokenMap));
 		values.put(COLUMN_UPDATED_AT, System.currentTimeMillis());
 		values.put(COLUMN_SOURCE, source);
-		db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+		if (info.originalPages != null) {
+			values.put(COLUMN_ORIGINAL_PAGES, PageMappingHelper.encodePages(info.originalPages));
+		}
+		if (info.pendingPages != null) {
+			values.put(COLUMN_PENDING_PAGES, PageMappingHelper.encodePages(info.pendingPages));
+		}
+		int updated = db.update(TABLE_NAME, values, COLUMN_GID + "=?", new String[]{Long.toString(info.gid)});
+		if (updated == 0) {
+			values.put(COLUMN_GID, info.gid);
+			db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+		}
+	}
+
+	synchronized void savePendingPages(long gid, @Nullable String token, int pages, @NonNull int[] pendingPages) {
+		ContentValues values = new ContentValues();
+		values.put(COLUMN_PENDING_PAGES, PageMappingHelper.encodePages(pendingPages));
+		values.putNull(COLUMN_ORIGINAL_PAGES);
+		values.put(COLUMN_UPDATED_AT, System.currentTimeMillis());
+		int updated = db.update(TABLE_NAME, values, COLUMN_GID + "=?", new String[]{Long.toString(gid)});
+		if (updated == 0) {
+			values.put(COLUMN_GID, gid);
+			values.put(COLUMN_TOKEN, token);
+			values.put(COLUMN_START_PAGE, 0);
+			// 用 -1 标记仅含 pendingPages 的占位行，避免被误认为已拉取完整 SpiderInfo
+			values.put(COLUMN_PAGES, -1);
+			values.put(COLUMN_SOURCE, "LOCAL");
+			db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+		}
+	}
+
+	synchronized void saveCompletedPageMapping(@NonNull SpiderInfo info, @NonNull int[] originalPages) {
+		ContentValues values = new ContentValues();
+		values.put(COLUMN_TOKEN, info.token);
+		values.put(COLUMN_START_PAGE, info.startPage);
+		values.put(COLUMN_PAGES, info.pages);
+		values.put(COLUMN_UPDATED_AT, System.currentTimeMillis());
+		values.put(COLUMN_SOURCE, "LOCAL");
+		values.put(COLUMN_ORIGINAL_PAGES, PageMappingHelper.encodePages(originalPages));
+		values.putNull(COLUMN_PENDING_PAGES);
+		int updated = db.update(TABLE_NAME, values, COLUMN_GID + "=?", new String[]{Long.toString(info.gid)});
+		if (updated == 0) {
+			values.put(COLUMN_GID, info.gid);
+			db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+		}
+	}
+
+	synchronized void clearPageMappings(long gid) {
+		ContentValues values = new ContentValues();
+		values.putNull(COLUMN_ORIGINAL_PAGES);
+		values.putNull(COLUMN_PENDING_PAGES);
+		db.update(TABLE_NAME, values, COLUMN_GID + "=?", new String[]{Long.toString(gid)});
 	}
 
 	synchronized void delete(long gid) {

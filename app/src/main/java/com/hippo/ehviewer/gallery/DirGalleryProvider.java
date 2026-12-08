@@ -23,6 +23,8 @@ import androidx.annotation.Nullable;
 import com.hippo.ehviewer.EhApplication;
 import com.hippo.ehviewer.GetText;
 import com.hippo.ehviewer.R;
+import com.hippo.ehviewer.spider.SpiderInfo;
+import com.hippo.ehviewer.spider.SpiderQueen;
 import com.hippo.lib.glgallery.GalleryPageView;
 import com.hippo.lib.image.Image;
 //import com.hippo.lib.image.Image1;
@@ -59,9 +61,44 @@ public class DirGalleryProvider extends GalleryProvider2 implements Runnable {
     private Thread mBgThread;
     private volatile int mSize = STATE_WAIT;
     private String mError;
+    @Nullable
+    private volatile int[] mOriginalPages;
 
     public DirGalleryProvider(@NonNull UniFile dir) {
         mDir = dir;
+    }
+
+    private static long resolveGid(@NonNull UniFile dir) {
+        UniFile spiderFile = dir.findFile(SpiderQueen.SPIDER_INFO_FILENAME);
+        if (spiderFile != null) {
+            SpiderInfo header = SpiderInfo.readHeader(spiderFile);
+            if (header != null && header.gid > 0) {
+                return header.gid;
+            }
+        }
+        String name = dir.getName();
+        if (name != null) {
+            int dash = name.indexOf('-');
+            if (dash > 0) {
+                try {
+                    long gid = Long.parseLong(name.substring(0, dash));
+                    if (gid > 0) {
+                        return gid;
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return -1L;
+    }
+
+    @Override
+    public int getOriginalPage(int index) {
+        int[] pages = mOriginalPages;
+        if (pages != null && index >= 0 && index < pages.length) {
+            return pages[index];
+        }
+        return -1;
     }
 
     @Override
@@ -193,6 +230,16 @@ public class DirGalleryProvider extends GalleryProvider2 implements Runnable {
 
         // Sort it
         Arrays.sort(files, naturalComparator);
+
+        // 从 spider_info.db 加载选定页码映射（纯 DB 版）
+        long gid = resolveGid(mDir);
+        if (gid > 0) {
+            int[] mapped = EhApplication.getSpiderInfoRepository(EhApplication.getInstance())
+                    .getOriginalPages(gid);
+            if (mapped != null && mapped.length == files.length) {
+                mOriginalPages = mapped;
+            }
+        }
 
         // Put file list
         mFileList.lazySet(files);

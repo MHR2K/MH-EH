@@ -172,6 +172,10 @@ public final class SpiderQueen implements Runnable {
     private volatile int mDownloadPage = -1;
     // For partial downloads: stop downloading at this page index. -1 = download all.
     private int mEndPage = -1;
+    // For selected pages download: only download pages at these 0-based indices. null = download sequentially.
+    @Nullable
+    private int[] mSelectedPages = null;
+    private int mSelectedPageIndex = 0;
     private final AtomicReference<String> showKey = new AtomicReference<>();
     private volatile boolean mGot509 = false;
     private final AtomicInteger mRetryPassCount = new AtomicInteger(0);
@@ -210,25 +214,59 @@ public final class SpiderQueen implements Runnable {
     @UiThread
     public static SpiderQueen obtainSpiderQueen(@NonNull Context context,
                                                 @NonNull GalleryInfo galleryInfo, @Mode int mode, int endPage) {
+        return obtainSpiderQueen(context, galleryInfo, mode, null, endPage);
+    }
+
+    @UiThread
+    public static SpiderQueen obtainSpiderQueen(@NonNull Context context,
+                                                @NonNull GalleryInfo galleryInfo, @Mode int mode,
+                                                @Nullable int[] selectedPages, int endPage) {
         OSUtils.checkMainLoop();
 
         SpiderQueen queen = sQueenMap.get(galleryInfo.gid);
         if (queen == null) {
             EhApplication application = (EhApplication) context.getApplicationContext();
             queen = new SpiderQueen(application, galleryInfo);
+            queen.mSelectedPages = selectedPages;
             queen.mEndPage = endPage;
+            if (selectedPages != null && selectedPages.length > 0) {
+                queen.mSpiderDen.setPageMapping(false, null);
+            }
             sQueenMap.put(galleryInfo.gid, queen);
             // Set mode
             queen.setMode(mode);
+            queen.tryToEnsureWorkers();
             queen.start();
         } else {
+            if (selectedPages != null && selectedPages.length > 0) {
+                queen.mSelectedPages = selectedPages;
+                queen.mSelectedPageIndex = 0;
+                queen.mSpiderDen.setPageMapping(false, null);
+            }
             if (endPage > 0) {
                 queen.mEndPage = endPage;
             }
             // Set mode
             queen.setMode(mode);
+            queen.tryToEnsureWorkers();
+            if (mode == MODE_READ) {
+                queen.reloadSpiderInfoIfChanged();
+            }
         }
         return queen;
+    }
+
+    public boolean hasSelectedPages() {
+        return mSelectedPages != null && mSelectedPages.length > 0;
+    }
+
+    public int getSelectedPagesCount() {
+        return mSelectedPages != null ? mSelectedPages.length : 0;
+    }
+
+    @Nullable
+    public int[] getSelectedPages() {
+        return mSelectedPages;
     }
 
     /**
@@ -242,6 +280,76 @@ public final class SpiderQueen implements Runnable {
 
     public int getEndPage() {
         return mEndPage;
+    }
+
+    @Nullable
+    public SpiderInfo getSpiderInfo() {
+        return mSpiderInfo.get();
+    }
+
+    public int getOriginalPage(int index) {
+        SpiderInfo info = mSpiderInfo.get();
+        if (info != null && info.originalPages != null) {
+            if (index >= 0 && index < info.originalPages.length) {
+                return info.originalPages[index];
+            }
+        }
+        return -1;
+    }
+
+    private void syncPageMappingFlag(@Nullable SpiderInfo spiderInfo) {
+        boolean useMapping = mSelectedPages == null
+                && spiderInfo != null
+                && spiderInfo.originalPages != null
+                && spiderInfo.pages == spiderInfo.originalPages.length;
+        mSpiderDen.setPageMapping(useMapping, useMapping ? spiderInfo.originalPages : null);
+    }
+
+    public synchronized void postProcessSelectedPagesCompletion(@Nullable UniFile downloadDir) {
+        if (mSelectedPages == null) {
+            return;
+        }
+        int[] completedSelectedPages = mSelectedPages;
+        int count = completedSelectedPages.length;
+        SpiderInfo spiderInfo = mSpiderInfo.get();
+        if (spiderInfo != null) {
+            spiderInfo.pages = count;
+            spiderInfo.originalPages = completedSelectedPages;
+            spiderInfo.pendingPages = null;
+
+            // 重新映射 pTokenMap 到连续 0-based 局部索引
+            SparseArray<String> oldTokens = spiderInfo.pTokenMap;
+            SparseArray<String> newTokens = new SparseArray<>(count);
+            if (oldTokens != null) {
+                for (int i = 0; i < count; i++) {
+                    String token = oldTokens.get(completedSelectedPages[i]);
+                    if (token != null) {
+                        newTokens.put(i, token);
+                    }
+                }
+            }
+            spiderInfo.pTokenMap = newTokens;
+
+            // 优先直接写入本地下载目录的 .ehviewer 文件
+            if (downloadDir != null && downloadDir.isDirectory()) {
+                UniFile file = downloadDir.createFile(SPIDER_INFO_FILENAME);
+                if (file != null) {
+                    try {
+                        spiderInfo.write(file.openOutputStream());
+                    } catch (Throwable e) {
+                        Log.e(TAG, "Failed to write " + SPIDER_INFO_FILENAME + " in downloadDir", e);
+                    }
+                }
+            }
+
+            // 重新持久化写入缓存及 spider_info.db
+            writeSpiderInfoToLocal(spiderInfo);
+            EhApplication.getSpiderInfoRepository(EhApplication.getInstance())
+                    .saveCompletedPageMapping(spiderInfo, completedSelectedPages);
+        }
+        mSelectedPages = null;
+        mSelectedPageIndex = 0;
+        syncPageMappingFlag(spiderInfo);
     }
 
     /**
@@ -343,7 +451,7 @@ public final class SpiderQueen implements Runnable {
 
     private static boolean isValidSpiderInfo(@Nullable SpiderInfo spiderInfo,
             @NonNull GalleryInfo galleryInfo) {
-        if (spiderInfo == null || spiderInfo.gid != galleryInfo.gid) {
+        if (spiderInfo == null || spiderInfo.gid != galleryInfo.gid || spiderInfo.pages <= 0) {
             return false;
         }
         if (TextUtils.isEmpty(galleryInfo.token) || TextUtils.isEmpty(spiderInfo.token)) {
@@ -417,41 +525,101 @@ public final class SpiderQueen implements Runnable {
         }
     }
 
+    private int getSelectedPagesFinishedCount() {
+        int[] sp = mSelectedPages;
+        int[] pa = mPageStateArray;
+        if (sp == null || pa == null) return 0;
+        int count = 0;
+        synchronized (mPageStateLock) {
+            for (int idx : sp) {
+                if (idx >= 0 && idx < pa.length && pa[idx] == STATE_FINISHED) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private int getSelectedPagesDownloadedCount() {
+        int[] sp = mSelectedPages;
+        int[] pa = mPageStateArray;
+        if (sp == null || pa == null) return 0;
+        int count = 0;
+        synchronized (mPageStateLock) {
+            for (int idx : sp) {
+                if (idx >= 0 && idx < pa.length && isStateDone(pa[idx])) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
     private void notifyPageSuccess(int index) {
         int size = -1;
-        int[] temp = mPageStateArray;
-        if (temp != null) {
-            size = temp.length;
+        int finished;
+        int downloaded;
+        if (mSelectedPages != null) {
+            size = mSelectedPages.length;
+            finished = getSelectedPagesFinishedCount();
+            downloaded = getSelectedPagesDownloadedCount();
+        } else {
+            int[] temp = mPageStateArray;
+            if (temp != null) {
+                size = temp.length;
+            }
+            finished = mFinishedPages.get();
+            downloaded = mDownloadedPages.get();
         }
         synchronized (mSpiderListeners) {
             for (OnSpiderListener listener : mSpiderListeners) {
-                listener.onPageSuccess(index, mFinishedPages.get(), mDownloadedPages.get(), size);
+                listener.onPageSuccess(index, finished, downloaded, size);
             }
         }
     }
 
     private void notifyPageFailure(int index, String error) {
         int size = -1;
-        int[] temp = mPageStateArray;
-        if (temp != null) {
-            size = temp.length;
+        int finished;
+        int downloaded;
+        if (mSelectedPages != null) {
+            size = mSelectedPages.length;
+            finished = getSelectedPagesFinishedCount();
+            downloaded = getSelectedPagesDownloadedCount();
+        } else {
+            int[] temp = mPageStateArray;
+            if (temp != null) {
+                size = temp.length;
+            }
+            finished = mFinishedPages.get();
+            downloaded = mDownloadedPages.get();
         }
         synchronized (mSpiderListeners) {
             for (OnSpiderListener listener : mSpiderListeners) {
-                listener.onPageFailure(index, error, mFinishedPages.get(), mDownloadedPages.get(), size);
+                listener.onPageFailure(index, error, finished, downloaded, size);
             }
         }
     }
 
     private void notifyFinish() {
         int size = -1;
-        int[] temp = mPageStateArray;
-        if (temp != null) {
-            size = temp.length;
+        int finished;
+        int downloaded;
+        if (mSelectedPages != null) {
+            size = mSelectedPages.length;
+            finished = getSelectedPagesFinishedCount();
+            downloaded = getSelectedPagesDownloadedCount();
+        } else {
+            int[] temp = mPageStateArray;
+            if (temp != null) {
+                size = temp.length;
+            }
+            finished = mFinishedPages.get();
+            downloaded = mDownloadedPages.get();
         }
         synchronized (mSpiderListeners) {
             for (OnSpiderListener listener : mSpiderListeners) {
-                listener.onFinish(mFinishedPages.get(), mDownloadedPages.get(), size);
+                listener.onFinish(finished, downloaded, size);
             }
         }
     }
@@ -620,8 +788,9 @@ public final class SpiderQueen implements Runnable {
                     (!mForceRequestPageQueue.isEmpty() ||
                             !mRequestPageQueue.isEmpty() ||
                             !mRequestPageQueue2.isEmpty() ||
-                            mDownloadPage >= 0 && mDownloadPage < mPageStateArray.length
-                            && (mEndPage < 0 || mDownloadPage < mEndPage))) {
+                            (mSelectedPages != null && mSelectedPageIndex < mSelectedPages.length) ||
+                            (mSelectedPages == null && mDownloadPage >= 0 && mDownloadPage < mPageStateArray.length
+                            && (mEndPage < 0 || mDownloadPage < mEndPage)))) {
                 startWorkers = true;
             }
         }
@@ -875,18 +1044,32 @@ public final class SpiderQueen implements Runnable {
     }
 
     private synchronized SpiderInfo readSpiderInfoFromLocal() {
-        SpiderInfo spiderInfo = mSpiderInfo.get();
-        if (spiderInfo != null) {
-            return spiderInfo;
+        return readSpiderInfoFromLocal(false);
+    }
+
+    private synchronized SpiderInfo readSpiderInfoFromLocal(boolean forceReload) {
+        if (!forceReload) {
+            SpiderInfo spiderInfo = mSpiderInfo.get();
+            if (spiderInfo != null) {
+                return spiderInfo;
+            }
         }
 
         SpiderInfo fromDownload = null;
         UniFile downloadDir = mSpiderDen.getDownloadDir();
         if (downloadDir != null) {
             UniFile file = downloadDir.findFile(SPIDER_INFO_FILENAME);
-            SpiderInfo read = SpiderInfo.read(file);
-            if (isValidSpiderInfo(read, mGalleryInfo)) {
-                fromDownload = read;
+            if (file == null) {
+                file = downloadDir.subFile(SPIDER_INFO_FILENAME);
+                if (!file.exists()) {
+                    file = null;
+                }
+            }
+            if (file != null) {
+                SpiderInfo read = SpiderInfo.read(file);
+                if (isValidSpiderInfo(read, mGalleryInfo)) {
+                    fromDownload = read;
+                }
             }
         }
 
@@ -928,7 +1111,31 @@ public final class SpiderQueen implements Runnable {
         if (best == null) {
             best = fromSmb;
         }
+        if (best != null && best.originalPages == null) {
+            int[] dbOriginalPages = EhApplication.getSpiderInfoRepository(EhApplication.getInstance())
+                    .getOriginalPages(mGalleryInfo.gid);
+            if (dbOriginalPages != null && best.pages == dbOriginalPages.length) {
+                best.originalPages = dbOriginalPages;
+            }
+        }
         return best;
+    }
+
+    public synchronized void reloadSpiderInfoIfChanged() {
+        SpiderInfo latest = readSpiderInfoFromLocal(true);
+        if (latest != null) {
+            SpiderInfo current = mSpiderInfo.get();
+            if (current == null || latest.pages != current.pages || latest.originalPages != null) {
+                mSpiderInfo.set(latest);
+                syncPageMappingFlag(latest);
+                synchronized (mPageStateLock) {
+                    if (mPageStateArray == null || mPageStateArray.length != latest.pages) {
+                        mPageStateArray = new int[latest.pages];
+                    }
+                }
+                notifyGetPages(latest.pages);
+            }
+        }
     }
 
     @Nullable
@@ -1071,6 +1278,8 @@ public final class SpiderQueen implements Runnable {
             // Re-cap pages after readPreviews overwrites it (partial download fix)
             if (mEndPage > 0 && spiderInfo.pages > mEndPage) {
                 spiderInfo.pages = mEndPage;
+            } else if (mSelectedPages == null && spiderInfo.originalPages != null && spiderInfo.pages > spiderInfo.originalPages.length) {
+                spiderInfo.pages = spiderInfo.originalPages.length;
             }
 
             // Save to local
@@ -1152,6 +1361,18 @@ public final class SpiderQueen implements Runnable {
         // Read spider info
         SpiderInfo spiderInfo = readSpiderInfoFromLocal();
 
+        // 若当前为选页下载，且本地 .ehviewer 来自之前的局部下载（页数被裁剪或已带映射），需重新拉取完整画廊信息
+        if (mSelectedPages != null && mSelectedPages.length > 0 && spiderInfo != null) {
+            int maxSelected = mSelectedPages[mSelectedPages.length - 1];
+            if (spiderInfo.originalPages != null || spiderInfo.pages <= maxSelected) {
+                SpiderInfo fresh = readSpiderInfoFromInternet();
+                if (fresh != null) {
+                    spiderInfo = fresh;
+                }
+            }
+            spiderInfo.originalPages = null;
+        }
+
         // Check interrupted
         if (Thread.currentThread().isInterrupted()) {
             return;
@@ -1174,6 +1395,7 @@ public final class SpiderQueen implements Runnable {
             spiderInfo.pages = mEndPage;
         }
         mSpiderInfo.lazySet(spiderInfo);
+        syncPageMappingFlag(spiderInfo);
 
         // Check interrupted
         if (Thread.currentThread().isInterrupted()) {
@@ -1853,6 +2075,13 @@ public final class SpiderQueen implements Runnable {
                     index = mRequestPageQueue.remove();
                 } else if (!mRequestPageQueue2.isEmpty()) {
                     index = mRequestPageQueue2.remove();
+                } else if (mSelectedPages != null) {
+                    if (mSelectedPageIndex < mSelectedPages.length) {
+                        index = mSelectedPages[mSelectedPageIndex++];
+                    } else {
+                        // No index any more, stop
+                        return false;
+                    }
                 } else if (mDownloadPage >= 0 && mDownloadPage < size
                         && (mEndPage < 0 || mDownloadPage < mEndPage)) {
                     index = mDownloadPage;

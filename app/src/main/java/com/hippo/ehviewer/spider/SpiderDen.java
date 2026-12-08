@@ -63,6 +63,9 @@ public final class SpiderDen {
     @Nullable
     private UniFile mDownloadDir;
     private volatile int mMode = SpiderQueen.MODE_READ;
+    private volatile boolean mUsePageMapping = false;
+    @Nullable
+    private volatile int[] mOriginalPages = null;
 
 
     private long mGid;
@@ -226,6 +229,22 @@ public final class SpiderDen {
         mMode = mode;
     }
 
+    public void setPageMapping(boolean usePageMapping, @Nullable int[] originalPages) {
+        mUsePageMapping = usePageMapping;
+        mOriginalPages = originalPages;
+    }
+
+    private int resolveTargetIndex(int index) {
+        int[] originalPages = mOriginalPages;
+        if (mUsePageMapping && originalPages != null && index >= 0 && index < originalPages.length) {
+            int origIndex = originalPages[index];
+            if (origIndex >= 0) {
+                return origIndex;
+            }
+        }
+        return index;
+    }
+
     public boolean isDownloadMode() {
         return mMode == SpiderQueen.MODE_DOWNLOAD;
     }
@@ -373,13 +392,58 @@ public final class SpiderDen {
 
     @Nullable
     public static UniFile findImageFile(UniFile dir, int index) {
+        return findImageFileWithTarget(dir, index, index);
+    }
+
+    @Nullable
+    public static UniFile findImageFileWithTarget(@Nullable UniFile dir, int index, int targetIndex) {
+        if (dir == null) {
+            return null;
+        }
+
         for (String extension : GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS) {
-            String filename = generateImageFilename(index, extension);
+            String filename = generateImageFilename(targetIndex, extension);
             UniFile file = dir.findFile(filename);
             if (file != null) {
                 return file;
             }
         }
+
+        // 若 targetIndex != index，且按 targetIndex 没找到，尝试原生 index（兼容已重命名或旧画廊）
+        if (targetIndex != index) {
+            for (String extension : GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS) {
+                String filename = generateImageFilename(index, extension);
+                UniFile file = dir.findFile(filename);
+                if (file != null) {
+                    return file;
+                }
+            }
+        }
+
+        // SAF 兼容回退：如果 findFile 返回 null，尝试遍历 listFiles 匹配文件名
+        try {
+            UniFile[] files = dir.listFiles();
+            if (files != null) {
+                for (String extension : GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS) {
+                    String targetName = generateImageFilename(targetIndex, extension);
+                    for (UniFile f : files) {
+                        if (f != null && targetName.equalsIgnoreCase(f.getName())) {
+                            return f;
+                        }
+                    }
+                    if (targetIndex != index) {
+                        String indexName = generateImageFilename(index, extension);
+                        for (UniFile f : files) {
+                            if (f != null && indexName.equalsIgnoreCase(f.getName())) {
+                                return f;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+
         return null;
     }
 
@@ -389,8 +453,9 @@ public final class SpiderDen {
             return false;
         }
 
+        int targetIndex = resolveTargetIndex(index);
         // Find image file in download dir
-        UniFile img = findImageFile(dir, index);
+        UniFile img = findImageFileWithTarget(dir, index, targetIndex);
         if (img != null) return true;
         // 若是 CBZ 模式：检查压缩包内是否包含对应条目
         UniFile cbz = com.hippo.ehviewer.util.CbzUtils.findCbzFile(dir);
@@ -405,9 +470,15 @@ public final class SpiderDen {
                 String name = entry.getName();
                 if (name == null) continue;
                 for (String ext : com.hippo.ehviewer.gallery.GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS) {
-                    String expect = generateImageFilename(index, ext);
+                    String expect = generateImageFilename(targetIndex, ext);
                     if (expect.equalsIgnoreCase(name)) {
                         return true;
+                    }
+                    if (targetIndex != index) {
+                        String expectOrig = generateImageFilename(index, ext);
+                        if (expectOrig.equalsIgnoreCase(name)) {
+                            return true;
+                        }
                     }
                 }
             }
@@ -464,7 +535,8 @@ public final class SpiderDen {
             // Fix extension
             extension = fixExtension(extension);
             // Copy from cache to download dir
-            UniFile file = dir.createFile(generateImageFilename(index, extension));
+            int targetIndex = resolveTargetIndex(index);
+            UniFile file = dir.createFile(generateImageFilename(targetIndex, extension));
             if (file == null) {
                 return false;
             }
@@ -482,7 +554,7 @@ public final class SpiderDen {
 
     public boolean contain(int index) {
         if (mMode == SpiderQueen.MODE_READ) {
-            if (containInCache(index) || containInDownloadDir(index)) {
+            if (containInDownloadDir(index) || containInCache(index)) {
                 return true;
             }
             // 扩展名缓存命中意味着该gallery已在SMB上成功读取过，无需再次探测
@@ -512,13 +584,22 @@ public final class SpiderDen {
         }
     }
 
-    private boolean removeFromCache(int index) {
+    public boolean removeFromCache(int index) {
         if (sCache == null) {
             return false;
         }
 
         String key = EhCacheKeyFactory.getImageKey(mGid, index);
         return sCache.remove(key);
+    }
+
+    public static void removeAllCacheForGid(long gid, int maxPages) {
+        if (sCache == null || maxPages <= 0) {
+            return;
+        }
+        for (int i = 0; i < maxPages; i++) {
+            sCache.remove(EhCacheKeyFactory.getImageKey(gid, i));
+        }
     }
 
     private boolean removeFromDownloadDir(int index) {
@@ -528,11 +609,19 @@ public final class SpiderDen {
         }
 
         boolean result = false;
+        int targetIndex = resolveTargetIndex(index);
         for (int i = 0, n = GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS.length; i < n; i++) {
-            String filename = generateImageFilename(index, GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS[i]);
+            String filename = generateImageFilename(targetIndex, GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS[i]);
             UniFile file = dir.subFile(filename);
             if (file != null) {
                 result |= file.delete();
+            }
+            if (targetIndex != index) {
+                String origFilename = generateImageFilename(index, GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS[i]);
+                UniFile origFile = dir.subFile(origFilename);
+                if (origFile != null) {
+                    result |= origFile.delete();
+                }
             }
         }
         return result;
@@ -569,7 +658,8 @@ public final class SpiderDen {
             extension = fixExtension(extension);
         }
 
-        UniFile file = dir.createFile(generateImageFilename(index, extension));
+        int targetIndex = resolveTargetIndex(index);
+        UniFile file = dir.createFile(generateImageFilename(targetIndex, extension));
         if (file != null) {
             return new UniFileOutputStreamPipe(file);
         } else {
@@ -746,6 +836,52 @@ public final class SpiderDen {
         }
     }
 
+    private InputStreamPipe openCbzInputStreamPipe(@NonNull UniFile cbz, int index, int targetIndex) {
+        final String[] exts = GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS;
+        // 快路径：ZipFile 中央目录随机访问（O(1) 定位条目，避免 ZipInputStream 顺序扫描）
+        final java.util.zip.ZipFile zf = getCbzZipFile(cbz);
+        if (zf != null) {
+            return new CbzZipFileInputStreamPipe(zf, targetIndex, exts);
+        }
+        // 回退：ZipInputStream 顺序扫描（非本地文件时）
+        final UniFile cbzFinal = cbz;
+        return new InputStreamPipe() {
+            private ZipInputStream mZis;
+            private java.io.InputStream mBase;
+            @Override public void obtain() { }
+            @Override public void release() { }
+            @Override public java.io.InputStream open() throws IOException {
+                mBase = cbzFinal.openInputStream();
+                mZis = new ZipInputStream(mBase);
+                ZipEntry entry;
+                while ((entry = mZis.getNextEntry()) != null) {
+                    if (entry.isDirectory()) continue;
+                    String en = entry.getName();
+                    if (en == null) continue;
+                    for (String ext : exts) {
+                        String expect = generateImageFilename(targetIndex, ext);
+                        if (expect.equalsIgnoreCase(en)) {
+                            return mZis;
+                        }
+                        if (targetIndex != index) {
+                            String expectOrig = generateImageFilename(index, ext);
+                            if (expectOrig.equalsIgnoreCase(en)) {
+                                return mZis;
+                            }
+                        }
+                    }
+                }
+                close();
+                throw new IOException("Entry not found in CBZ for index=" + index);
+            }
+            @Override public void close() {
+                com.hippo.lib.yorozuya.IOUtils.closeQuietly(mZis);
+                com.hippo.lib.yorozuya.IOUtils.closeQuietly(mBase);
+                mZis = null; mBase = null;
+            }
+        };
+    }
+
     @Nullable
     public InputStreamPipe openDownloadInputStreamPipe(int index) {
         UniFile dir = getDownloadDir();
@@ -753,54 +889,16 @@ public final class SpiderDen {
             return null;
         }
 
+        int targetIndex = resolveTargetIndex(index);
         for (int i = 0; i < 2; i++) {
-            UniFile file = findImageFile(dir, index);
+            UniFile file = findImageFileWithTarget(dir, index, targetIndex);
             if (file != null) {
                 return new UniFileInputStreamPipe(file);
             } else if (!copyFromCacheToDownloadDir(index)) {
                 // 未找到物理图片，尝试从 CBZ 中读取
                 UniFile cbz = com.hippo.ehviewer.util.CbzUtils.findCbzFile(dir);
                 if (cbz != null) {
-                    final String[] exts = com.hippo.ehviewer.gallery.GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS;
-                    // 快路径：ZipFile 中央目录随机访问（O(1) 定位条目，避免 ZipInputStream 顺序扫描）
-                    final java.util.zip.ZipFile zf = getCbzZipFile(cbz);
-                    if (zf != null) {
-                        return new CbzZipFileInputStreamPipe(zf, index, exts);
-                    }
-                    // 回退：ZipInputStream 顺序扫描（非本地文件时）
-                    return new InputStreamPipe() {
-                        private ZipInputStream mZis;
-                        private java.io.InputStream mBase;
-                        @Override public void obtain() { }
-                        @Override public void release() { }
-                        @Override public java.io.InputStream open() throws IOException {
-                            mBase = cbz.openInputStream();
-                            mZis = new ZipInputStream(mBase);
-                            ZipEntry entry;
-                            // 依次尝试不同扩展名
-                            String name1 = null; ZipEntry found = null;
-                            outer: while ((entry = mZis.getNextEntry()) != null) {
-                                String en = entry.getName();
-                                if (en == null || entry.isDirectory()) continue;
-                                for (String ext : exts) {
-                                    String expect = generateImageFilename(index, ext);
-                                    if (expect.equalsIgnoreCase(en)) { found = entry; name1 = en; break outer; }
-                                }
-                            }
-                            if (found == null) {
-                                // 未找到，关闭并返回空
-                                close();
-                                throw new IOException("Entry not found in CBZ for index=" + index);
-                            }
-                            // 直接返回当前 ZipInputStream（指向该 entry 数据段）
-                            return mZis;
-                        }
-                        @Override public void close() {
-                            com.hippo.lib.yorozuya.IOUtils.closeQuietly(mZis);
-                            com.hippo.lib.yorozuya.IOUtils.closeQuietly(mBase);
-                            mZis = null; mBase = null;
-                        }
-                    };
+                    return openCbzInputStreamPipe(cbz, index, targetIndex);
                 }
                 return null;
             }
@@ -823,7 +921,8 @@ public final class SpiderDen {
         if (dir == null) {
             return null;
         }
-        UniFile file = findImageFile(dir, index);
+        int targetIndex = resolveTargetIndex(index);
+        UniFile file = findImageFileWithTarget(dir, index, targetIndex);
         if (file != null) {
             return new UniFileInputStreamPipe(file);
         }
@@ -832,43 +931,7 @@ public final class SpiderDen {
         if (cbz == null) {
             return null;
         }
-        final String[] exts = GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS;
-        // 快路径：ZipFile 中央目录随机访问（O(1) 定位条目，避免 ZipInputStream 顺序扫描）
-        final java.util.zip.ZipFile zf = getCbzZipFile(cbz);
-        if (zf != null) {
-            return new CbzZipFileInputStreamPipe(zf, index, exts);
-        }
-        // 回退：ZipInputStream 顺序扫描（非本地文件时）
-        final UniFile cbzFinal = cbz;
-        return new InputStreamPipe() {
-            private ZipInputStream mZis;
-            private java.io.InputStream mBase;
-            @Override public void obtain() { }
-            @Override public void release() { }
-            @Override public java.io.InputStream open() throws IOException {
-                mBase = cbzFinal.openInputStream();
-                mZis = new ZipInputStream(mBase);
-                ZipEntry entry;
-                while ((entry = mZis.getNextEntry()) != null) {
-                    if (entry.isDirectory()) continue;
-                    String en = entry.getName();
-                    if (en == null) continue;
-                    for (String ext : exts) {
-                        String expect = generateImageFilename(index, ext);
-                        if (expect.equalsIgnoreCase(en)) {
-                            return mZis;
-                        }
-                    }
-                }
-                close();
-                throw new IOException("Entry not found in CBZ for index=" + index);
-            }
-            @Override public void close() {
-                com.hippo.lib.yorozuya.IOUtils.closeQuietly(mZis);
-                com.hippo.lib.yorozuya.IOUtils.closeQuietly(mBase);
-                mZis = null; mBase = null;
-            }
-        };
+        return openCbzInputStreamPipe(cbz, index, targetIndex);
     }
 
     @Nullable
@@ -881,12 +944,12 @@ public final class SpiderDen {
                 }
                 return pipe;
             }
-            // 1) 缓存
-            InputStreamPipe pipe = openCacheInputStreamPipe(index);
+            // 1) 优先读取本地下载目录（包含已完成下载或指定页码下载的物理文件及 CBZ）
+            InputStreamPipe pipe = openDownloadInputStreamPipeReadOnly(index);
             if (pipe != null) return pipe;
 
-            // 2) 本地下载目录（只读）
-            pipe = openDownloadInputStreamPipeReadOnly(index);
+            // 2) 缓存
+            pipe = openCacheInputStreamPipe(index);
             if (pipe != null) return pipe;
 
             // 3) SMB（在网络之前）
@@ -1042,6 +1105,7 @@ public final class SpiderDen {
     @Nullable
     private InputStreamPipe openSmbInputStreamPipe(int index) {
         mLastSmbError = null;
+        int targetIndex = resolveTargetIndex(index);
         // 通过 dirname 直接推导 SMB 路径
         Client.Target resolved = SmbPathResolver.resolve(mGid);
         if (resolved == null) {
@@ -1052,10 +1116,10 @@ public final class SpiderDen {
         String normBase = resolved.getPathInShare().replace('/', '\\').replaceAll("^\\\\+|\\\\+$", "");
         boolean isDirectCbz = !normBase.isEmpty() && normBase.toLowerCase(java.util.Locale.US).endsWith(".cbz");
         android.util.Log.i("SpiderDen", "openSmbInputStreamPipe: gid=" + mGid + ", index=" + index
-            + ", normBase=" + normBase + ", isDirectCbz=" + isDirectCbz);
+            + ", targetIndex=" + targetIndex + ", normBase=" + normBase + ", isDirectCbz=" + isDirectCbz);
 
         // 优先使用流式读取 CBZ（只解析 ZIP CD + 按需解压，无需下载整个文件）
-        InputStreamPipe streamPipe = tryOpenSmbStreamArchive(index, resolved);
+        InputStreamPipe streamPipe = tryOpenSmbStreamArchive(targetIndex, resolved);
         if (streamPipe != null) {
             return streamPipe;
         }
@@ -1071,7 +1135,7 @@ public final class SpiderDen {
             ? new String[]{cachedExt}
             : GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS;
         for (String ext : extsToTry) {
-            String filename = generateImageFilename(index, ext);
+            String filename = generateImageFilename(targetIndex, ext);
             String rel = normBase.isEmpty() ? filename : (normBase + "\\" + filename);
             Client.Target target = new Client.Target(resolved.getAuthority(), resolved.getShare(), rel);
             try {
@@ -1107,7 +1171,7 @@ public final class SpiderDen {
             // 此处 base 已规范化为 normBase
             Client.Target dirTarget = new Client.Target(resolved.getAuthority(), resolved.getShare(), normBase);
             java.util.List<Client.RemoteDirEntry> entries = Client.INSTANCE.listDirectory(dirTarget);
-            String indexPrefix = String.format(java.util.Locale.US, "%08d", index + 1);
+            String indexPrefix = String.format(java.util.Locale.US, "%08d", targetIndex + 1);
             Client.RemoteDirEntry match = null;
             outer: for (Client.RemoteDirEntry e : entries) {
                 if (e.isDirectory()) continue;

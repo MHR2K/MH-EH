@@ -25,4 +25,10 @@
         android:icon="@drawable/v_go_to_dark_x24"
         app:showAsAction="ifRoom"/>
 
+    <item
+        android:id="@+id/action_download_range"
+        android:title="@string/download_range"
+        android:icon="@drawable/v_download_dark_x24"
+        app:showAsAction="ifRoom"/>
+
 </menu>

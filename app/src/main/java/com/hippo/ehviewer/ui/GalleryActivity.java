@@ -926,7 +926,12 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         if (mSize <= 0 || mCurrentIndex < 0) {
             mProgress.setText(null);
         } else {
-            mProgress.setText((mCurrentIndex + 1) + "/" + mSize);
+            int orig = mGalleryProvider != null ? mGalleryProvider.getOriginalPage(mCurrentIndex) : -1;
+            if (orig >= 0) {
+                mProgress.setText((mCurrentIndex + 1) + "/" + mSize + " (" + getString(R.string.page_original_prefix, orig + 1) + ")");
+            } else {
+                mProgress.setText((mCurrentIndex + 1) + "/" + mSize);
+            }
         }
     }
 
@@ -947,7 +952,12 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             end = mRightText;
             mSeekBar.setReverse(false);
         }
-        start.setText(Integer.toString(mCurrentIndex + 1));
+        int orig = mGalleryProvider != null ? mGalleryProvider.getOriginalPage(mCurrentIndex) : -1;
+        if (orig >= 0) {
+            start.setText((mCurrentIndex + 1) + " (" + getString(R.string.page_original_prefix, orig + 1) + ")");
+        } else {
+            start.setText(Integer.toString(mCurrentIndex + 1));
+        }
         end.setText(Integer.toString(mSize));
         mSeekBar.setMax(mSize - 1);
         mSeekBar.setProgress(mCurrentIndex);
@@ -963,7 +973,12 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             start = mLeftText;
         }
         if (fromUser && null != start) {
-            start.setText(Integer.toString(progress + 1));
+            int orig = mGalleryProvider != null ? mGalleryProvider.getOriginalPage(progress) : -1;
+            if (orig >= 0) {
+                start.setText((progress + 1) + " (" + getString(R.string.page_original_prefix, orig + 1) + ")");
+            } else {
+                start.setText(Integer.toString(progress + 1));
+            }
         }
     }
 

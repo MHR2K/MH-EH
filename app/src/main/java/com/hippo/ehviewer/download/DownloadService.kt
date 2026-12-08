@@ -271,6 +271,7 @@ class DownloadService : Service(), DownloadManager.DownloadListener {
                         @Suppress("DEPRECATION")
                         i.getParcelableExtra<GalleryInfo>(KEY_GALLERY_INFO)
                     }
+                    val selectedPages = i.getIntArrayExtra(KEY_SELECTED_PAGES)
                     val endPage = i.getIntExtra(KEY_END_PAGE, -1)
                     if (gi != null && mDownloadManager != null) {
                         // Resolve label using the same logic as CommonOperations.startDownload()
@@ -281,7 +282,7 @@ class DownloadService : Service(), DownloadManager.DownloadListener {
                                 label = defaultLabel
                             }
                         }
-                        mDownloadManager!!.startDownload(gi, label, endPage)
+                        mDownloadManager!!.startDownload(gi, label, selectedPages, endPage)
                     }
                 }
             }
@@ -863,6 +864,7 @@ class DownloadService : Service(), DownloadManager.DownloadListener {
         const val KEY_GID: String = "gid"
         const val KEY_GID_LIST: String = "gid_list"
         const val KEY_END_PAGE: String = "end_page"
+        const val KEY_SELECTED_PAGES: String = "selected_pages"
 
         private const val TAG = "DownloadService"
         private const val PENDING_INTENT_FLAGS =

@@ -85,6 +85,12 @@ public class SpiderInfo {
     public SparseArray<String> pTokenMap = null;
     // Runtime only: for partial downloads (download pages 0 to endPage-1). -1 = full download.
     public int endPage = -1;
+    // 选定页码下载完成后的原物理页码映射表 (0-based)，持久化在 spider_info.db
+    @Nullable
+    public int[] originalPages = null;
+    // 选定页码下载尚未完成时的待下载物理页码列表 (0-based)，持久化在 spider_info.db
+    @Nullable
+    public int[] pendingPages = null;
 
     public static SpiderInfo read(@Nullable UniFile file) {
         return readFromFile(file, true);
@@ -342,7 +348,10 @@ public class SpiderInfo {
         this.gid = newInfo.gid;
         this.token = newInfo.token;
         this.pTokenMap = newInfo.pTokenMap;
-        this.previewPerPage = newInfo.previewPerPage;this.previewPages = newInfo.previewPages;
+        this.previewPerPage = newInfo.previewPerPage;
+        this.previewPages = newInfo.previewPages;
+        this.originalPages = newInfo.originalPages;
+        this.pendingPages = newInfo.pendingPages;
     }
 
     public synchronized void writeNewSpiderInfoToLocal(@NonNull SpiderDen spiderDen, Context context) {

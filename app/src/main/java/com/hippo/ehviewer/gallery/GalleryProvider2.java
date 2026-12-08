@@ -36,6 +36,10 @@ public abstract class GalleryProvider2 extends GalleryProvider {
         return 0;
     }
 
+    public int getOriginalPage(int index) {
+        return -1;
+    }
+
     public void putStartPage(int page) {}
 
     /**

@@ -81,11 +81,18 @@ public class SpiderInfoRepository {
 
         // Layer 2: database (prefer), but verify against local to avoid staleness
         SpiderInfo dbInfo = database.get(info.gid);
-        if (dbInfo != null) {
+        if (dbInfo != null && dbInfo.pages > 0) {
             // Try local file: if it differs, prefer local and persist
             SpiderInfo localVerify = readFromLocal(info);
             if (localVerify != null &&
                     (localVerify.startPage != dbInfo.startPage || localVerify.pages != dbInfo.pages)) {
+                if (localVerify.originalPages == null && dbInfo.originalPages != null
+                        && localVerify.pages == dbInfo.originalPages.length) {
+                    localVerify.originalPages = dbInfo.originalPages;
+                }
+                if (localVerify.pendingPages == null && dbInfo.pendingPages != null) {
+                    localVerify.pendingPages = dbInfo.pendingPages;
+                }
                 save(localVerify, SOURCE_LOCAL);
                 return localVerify;
             }
@@ -116,8 +123,61 @@ public class SpiderInfoRepository {
      * Save spider info to memory + DB.
      */
     public void save(@NonNull SpiderInfo info, @NonNull String source) {
+        SpiderInfo existing = memoryCache.get(info.gid);
+        if (existing == null) {
+            existing = database.get(info.gid);
+        }
+        if (existing != null) {
+            if (info.originalPages == null && existing.originalPages != null
+                    && info.pages == existing.originalPages.length) {
+                info.originalPages = existing.originalPages;
+            }
+            if (info.pendingPages == null && existing.pendingPages != null) {
+                info.pendingPages = existing.pendingPages;
+            }
+        }
         memoryCache.put(info.gid, info);
         database.upsert(info, source);
+    }
+
+    @Nullable
+    public int[] getOriginalPages(long gid) {
+        SpiderInfo info = getFromDbOnly(gid);
+        if (info != null && info.originalPages != null && info.pages == info.originalPages.length) {
+            return info.originalPages;
+        }
+        return null;
+    }
+
+    @Nullable
+    public int[] getPendingPages(long gid) {
+        SpiderInfo info = getFromDbOnly(gid);
+        return info != null ? info.pendingPages : null;
+    }
+
+    public void savePendingPages(long gid, @Nullable String token, int pages, @NonNull int[] pendingPages) {
+        SpiderInfo cached = memoryCache.get(gid);
+        if (cached != null) {
+            cached.pendingPages = pendingPages;
+            cached.originalPages = null;
+        }
+        database.savePendingPages(gid, token, pages, pendingPages);
+    }
+
+    public void saveCompletedPageMapping(@NonNull SpiderInfo info, @NonNull int[] originalPages) {
+        info.originalPages = originalPages;
+        info.pendingPages = null;
+        memoryCache.put(info.gid, info);
+        database.saveCompletedPageMapping(info, originalPages);
+    }
+
+    public void clearPageMappings(long gid) {
+        SpiderInfo cached = memoryCache.get(gid);
+        if (cached != null) {
+            cached.originalPages = null;
+            cached.pendingPages = null;
+        }
+        database.clearPageMappings(gid);
     }
 
     /**

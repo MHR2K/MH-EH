@@ -69,6 +69,14 @@ public class EhGalleryProvider extends GalleryProvider2 implements SpiderQueen.O
         }
     }
 
+    @Override
+    public int getOriginalPage(int index) {
+        if (mSpiderQueen != null) {
+            return mSpiderQueen.getOriginalPage(index);
+        }
+        return -1;
+    }
+
     @NonNull
     @Override
     public String getImageFilename(int index) {

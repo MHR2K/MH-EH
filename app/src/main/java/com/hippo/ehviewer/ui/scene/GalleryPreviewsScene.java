@@ -22,12 +22,20 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.Resources;
+import android.graphics.Color;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.Pair;
+import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -53,6 +61,7 @@ import com.hippo.ehviewer.download.DownloadService;
 import com.hippo.ehviewer.event.GalleryActivityEvent;
 import com.hippo.ehviewer.ui.GalleryActivity;
 import com.hippo.ehviewer.ui.MainActivity;
+import com.hippo.ehviewer.util.PageRangeParser;
 import com.hippo.scene.SceneFragment;
 import com.hippo.widget.ContentLayout;
 import com.hippo.widget.LoadImageView;
@@ -232,6 +241,9 @@ public class GalleryPreviewsScene extends ToolbarScene implements EasyRecyclerVi
                     helper.setDialog(dialog);
                 }
                 return true;
+            case R.id.action_download_range:
+                showDownloadRangeDialog(context);
+                return true;
         }
         return false;
     }
@@ -260,6 +272,116 @@ public class GalleryPreviewsScene extends ToolbarScene implements EasyRecyclerVi
             }
         }
         return true;
+    }
+
+    private void showDownloadRangeDialog(@NonNull Context context) {
+        if (mGalleryInfo == null) {
+            return;
+        }
+
+        int maxPages = mGalleryInfo.pages;
+        if (maxPages <= 0 && mHelper != null) {
+            maxPages = mHelper.getPages();
+        }
+        if (maxPages <= 0) {
+            Toast.makeText(context, R.string.download_range_invalid, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        final int totalPages = maxPages;
+
+        LinearLayout layout = new LinearLayout(context);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        int paddingHoriz = LayoutUtils.dp2pix(context, 24);
+        int paddingTop = LayoutUtils.dp2pix(context, 16);
+        layout.setPadding(paddingHoriz, paddingTop, paddingHoriz, 0);
+
+        TextView messageView = new TextView(context);
+        messageView.setText(context.getString(R.string.download_range_dialog_message, totalPages));
+        messageView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        layout.addView(messageView);
+
+        final EditText inputView = new EditText(context);
+        inputView.setHint(R.string.download_range_dialog_hint);
+        inputView.setInputType(InputType.TYPE_CLASS_TEXT);
+        inputView.setSingleLine(true);
+        LinearLayout.LayoutParams lpInput = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpInput.topMargin = LayoutUtils.dp2pix(context, 12);
+        inputView.setLayoutParams(lpInput);
+        layout.addView(inputView);
+
+        final TextView tipView = new TextView(context);
+        tipView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        final int defaultTipColor = tipView.getCurrentTextColor();
+        LinearLayout.LayoutParams lpTip = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpTip.topMargin = LayoutUtils.dp2pix(context, 6);
+        tipView.setLayoutParams(lpTip);
+        layout.addView(tipView);
+
+        AlertDialog dialog = new AlertDialog.Builder(context)
+                .setTitle(R.string.download_range_dialog_title)
+                .setView(layout)
+                .setPositiveButton(android.R.string.ok, null)
+                .setNegativeButton(android.R.string.cancel, null)
+                .create();
+
+        dialog.setOnShowListener(d -> {
+            Button okButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+            okButton.setEnabled(false);
+
+            inputView.addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                }
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {
+                }
+
+                @Override
+                public void afterTextChanged(Editable s) {
+                    String text = s != null ? s.toString().trim() : "";
+                    if (text.isEmpty()) {
+                        tipView.setText(null);
+                        okButton.setEnabled(false);
+                        return;
+                    }
+                    int[] parsed = PageRangeParser.parse(text, totalPages);
+                    if (parsed.length > 0) {
+                        tipView.setTextColor(defaultTipColor);
+                        tipView.setText(context.getString(R.string.download_range_selected_count, parsed.length));
+                        okButton.setEnabled(true);
+                    } else {
+                        tipView.setTextColor(Color.RED);
+                        tipView.setText(R.string.download_range_invalid);
+                        okButton.setEnabled(false);
+                    }
+                }
+            });
+
+            okButton.setOnClickListener(v -> {
+                String text = inputView.getText().toString().trim();
+                int[] selectedPages = PageRangeParser.parse(text, totalPages);
+                if (selectedPages.length == 0) {
+                    tipView.setTextColor(Color.RED);
+                    tipView.setText(R.string.download_range_invalid);
+                    return;
+                }
+
+                Intent intent = new Intent(context, DownloadService.class);
+                intent.setAction(DownloadService.ACTION_START_PARTIAL);
+                intent.putExtra(DownloadService.KEY_GALLERY_INFO, mGalleryInfo);
+                intent.putExtra(DownloadService.KEY_SELECTED_PAGES, selectedPages);
+                context.startService(intent);
+
+                Toast.makeText(context, context.getString(R.string.download_range_started, selectedPages.length), Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+            });
+        });
+
+        dialog.show();
     }
 
     @Override
