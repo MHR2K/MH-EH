@@ -63,12 +63,12 @@ class DownloadPaginationController(private val mHost: Host) {
     var doNotScroll = false
         set(value) {
             field = value
-            myPageChangeListener?.setDoNotScroll(value)
+            myPageChangeListener?.isDoNotScroll = value
         }
     var needInitPage = false
         set(value) {
             field = value
-            myPageChangeListener?.setNeedInitPage(value)
+            myPageChangeListener?.isNeedInitPage = value
         }
     private var needInitPageSize = false
 
@@ -76,7 +76,7 @@ class DownloadPaginationController(private val mHost: Host) {
         myPageChangeListener = MyPageChangeListener(indexPage, pageSize, needInitPage, doNotScroll, adapter, recyclerView)
         // 注意：本地策略是一次查询全列表的 SpiderInfo（queryUnreadSpiderInfo 不分页），
         // 因此翻页/改页大小不重新查询——与上游的每页查询策略不同，保持本地行为。
-        myPageChangeListener?.setPageChangeCallback(object : MyPageChangeListener.PageChangeCallback {
+        myPageChangeListener?.pageChangeCallback = object : MyPageChangeListener.PageChangeCallback {
             override fun onPageChanged(newIndexPage: Int) {
                 indexPage = newIndexPage
             }
@@ -89,7 +89,7 @@ class DownloadPaginationController(private val mHost: Host) {
             override fun onDoNotScrollConsumed() {
                 doNotScroll = false
             }
-        })
+        }
     }
 
     fun positionInList(position: Int): Int {
@@ -119,17 +119,21 @@ class DownloadPaginationController(private val mHost: Host) {
         }
         indicator.visibility = View.VISIBLE
         needInitPageSize = true
-        indicator.initPaginationIndicator(pageSize, perPageCountChoices, list.size, indexPage)
-        //        indicator.setTotalCount()
-        indicator.setListener(myPageChangeListener)
-
-        // 同步分页监听器的状态
+        // 先挂上监听并同步当前页，初始化回调才能清掉同页回声，而不是把标记留到下次翻页
         myPageChangeListener?.let {
-            it.setIndexPage(indexPage)
-            it.setPageSize(pageSize)
-            it.setNeedInitPage(needInitPage)
-            it.setDoNotScroll(doNotScroll)
+            it.indexPage = indexPage
+            it.pageSize = pageSize
+            it.isNeedInitPage = needInitPage
+            it.isDoNotScroll = doNotScroll
         }
+        indicator.setListener(myPageChangeListener)
+        indicator.initPaginationIndicator(
+            pageSize,
+            perPageCountChoices,
+            list.size,
+            indexPage
+        )
+        needInitPage = false
     }
 
     @SuppressLint("NotifyDataSetChanged")
@@ -205,12 +209,12 @@ class DownloadPaginationController(private val mHost: Host) {
             indexPage = position / pageSize + 1
         }
         doNotScroll = true
-        myPageChangeListener?.setDoNotScroll(true)
+        myPageChangeListener?.isDoNotScroll = true
         try {
             paginationIndicator?.skip2Pos(indexPage)
         } finally {
             doNotScroll = false
-            myPageChangeListener?.setDoNotScroll(false)
+            myPageChangeListener?.isDoNotScroll = false
         }
         val scrollTo = listIndexInPage(position)
         mHost.recyclerView?.let { rv ->

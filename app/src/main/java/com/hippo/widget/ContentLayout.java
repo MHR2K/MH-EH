@@ -650,10 +650,15 @@ public class ContentLayout extends FrameLayout {
             int dataSize = data.size();
             int oldDataSize = mData.size();
             mPageDivider.add(oldDataSize + dataSize);
+            // 每写入一条页边界就推进窗口。页码未知时也要推进，否则返回列表时边界条数和窗口对不上。
             mEndPage++;
             if (nextPage > -1 || pages > -1) {
                 mNextPage = nextPage;
+            }
+            if (pages > -1) {
                 mPages = Math.max(mEndPage, pages);
+            } else if (mPages >= 0 && mPages < mEndPage) {
+                mPages = mEndPage;
             }
 
             if (data.isEmpty()) {
@@ -943,7 +948,6 @@ public class ContentLayout extends FrameLayout {
 
         /**
          * 已加载页窗口是否与页边界条数一致。
-         * 恢复状态时两者可能被拆开保存，不一致就不能按本地数据滚动。
          */
         private boolean pageDividerMatchesWindow() {
             if (mPageDivider == null) {
@@ -960,8 +964,38 @@ public class ContentLayout extends FrameLayout {
         }
 
         /**
+         * 恢复时页边界和窗口对不上，按当前列表对齐，不重新请求。
+         * 边界多于窗口：加载下一页时没推进 {@code mEndPage}，把窗口扩到边界条数。
+         * 边界缺失或短于窗口：拆不回每一页，把已有数据收成一页。
+         */
+        private void alignPageDividerToLoadedData() {
+            if (mPageDivider == null) {
+                mPageDivider = new IntList();
+            }
+            int window = mEndPage - mStartPage;
+            int dividers = mPageDivider.size();
+            if (dividers > 0 && mStartPage >= 0 && dividers >= window) {
+                mEndPage = mStartPage + dividers;
+                if (mPages >= 0 && mPages < mEndPage) {
+                    mPages = mEndPage;
+                }
+                return;
+            }
+            mPageDivider.clear();
+            mPageDivider.add(mData.size());
+            if (mStartPage < 0) {
+                mStartPage = 0;
+            }
+            mEndPage = mStartPage + 1;
+            if (mPages >= 0 && mPages < mEndPage) {
+                mPages = mEndPage;
+            }
+        }
+
+        /**
          * 拷贝页边界为 int 数组后再写入 Bundle。
          * 使用基本类型数组避免自定义 Parcelable 在 View 状态恢复时因 ClassLoader 缺失导致反序列化失败。
+         * Bundle 在真正序列化前会持有传入对象；若直接放入 {@code mPageDivider}，后续 clear/add 会改掉已保存的那一份。
          */
         private int[] copyPageDividerArray() {
             IntList source = mPageDivider;
@@ -1140,19 +1174,7 @@ public class ContentLayout extends FrameLayout {
                 nextHref = bundle.getString(KEY_NEXT_HREF);
                 lastHref = bundle.getString(KEY_LAST_HREF);
 
-                if (mPageDivider != null && mPageDivider.size() > 0 && mEndPage - mStartPage != mPageDivider.size()) {
-                    mEndPage = mStartPage + mPageDivider.size();
-                } else if ((mPageDivider == null || mPageDivider.isEmpty()) && !mData.isEmpty()) {
-                    if (mPageDivider == null) {
-                        mPageDivider = new IntList();
-                    }
-                    mPageDivider.add(mData.size());
-                    mStartPage = 0;
-                    mEndPage = 1;
-                }
-
-                boolean hasData = !mData.isEmpty();
-                if (!hasData || !pageDividerMatchesWindow()) {
+                if (newData == null || mData.isEmpty()) {
                     mData.clear();
                     onClearData();
                     mPageDivider.clear();
@@ -1162,6 +1184,9 @@ public class ContentLayout extends FrameLayout {
                     notifyDataSetChanged();
                     firstRefresh();
                 } else {
+                    if (!pageDividerMatchesWindow()) {
+                        alignPageDividerToLoadedData();
+                    }
                     notifyDataSetChanged();
                 }
 

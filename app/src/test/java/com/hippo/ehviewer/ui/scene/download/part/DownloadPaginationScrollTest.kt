@@ -31,13 +31,13 @@ class DownloadPaginationScrollTest {
     fun testDoNotScrollConsumedAndNotified() {
         val listener = MyPageChangeListener(1, 50, false, true, null, null)
         var consumed = false
-        listener.setPageChangeCallback(object : MyPageChangeListener.PageChangeCallback {
+        listener.pageChangeCallback = object : MyPageChangeListener.PageChangeCallback {
             override fun onPageChanged(newIndexPage: Int) {}
             override fun onPageSizeChanged(newPageSize: Int) {}
             override fun onDoNotScrollConsumed() {
                 consumed = true
             }
-        })
+        }
 
         assertTrue(listener.isDoNotScroll)
         listener.notifyAdapter()
@@ -50,7 +50,7 @@ class DownloadPaginationScrollTest {
         val listener = MyPageChangeListener(1, 50, true, false, null, null)
         var consumed = false
         var pageChanged = false
-        listener.setPageChangeCallback(object : MyPageChangeListener.PageChangeCallback {
+        listener.pageChangeCallback = object : MyPageChangeListener.PageChangeCallback {
             override fun onPageChanged(newIndexPage: Int) {
                 pageChanged = true
             }
@@ -58,7 +58,7 @@ class DownloadPaginationScrollTest {
             override fun onNeedInitPageConsumed() {
                 consumed = true
             }
-        })
+        }
 
         assertTrue(listener.isNeedInitPage)
         listener.onPageSelectedChanged(2, 1, 5, 250)
