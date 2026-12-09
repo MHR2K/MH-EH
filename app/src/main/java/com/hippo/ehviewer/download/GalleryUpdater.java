@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.AsyncTask;
 import android.util.Log;
+import android.util.SparseArray;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -16,12 +17,16 @@ import com.hippo.ehviewer.client.EhEngine;
 import com.hippo.ehviewer.client.EhUrl;
 import com.hippo.ehviewer.client.data.GalleryDetail;
 import com.hippo.ehviewer.client.data.GalleryInfo;
+import com.hippo.ehviewer.client.parser.GalleryPageUrlParser;
 import com.hippo.ehviewer.dao.DownloadInfo;
 import com.hippo.ehviewer.spider.SpiderInfo;
+import com.hippo.ehviewer.spider.SpiderQueen;
+import com.hippo.ehviewer.stats.StatsManager;
 import com.hippo.ehviewer.ui.scene.gallery.detail.GalleryUpdateDialog;
 import com.hippo.ehviewer.ui.scene.gallery.detail.GalleryUpdateDialog.UpdateRequest;
 import com.hippo.ehviewer.util.CbzUtils;
 import com.hippo.lib.yorozuya.FileUtils;
+import com.hippo.lib.yorozuya.SimpleHandler;
 import com.hippo.unifile.UniFile;
 
 import java.util.ArrayList;
@@ -221,6 +226,15 @@ public class GalleryUpdater {
         int newPages = newDetail.pages;
         Log.i(TAG, "Pages: old=" + oldPages + ", new=" + newPages);
 
+        // 在删除旧元数据或旧目录前，先读取旧版本与新版（如有在线阅读）的阅读进度
+        final boolean syncReading = Settings.getSyncReadingOnUpdate();
+        int oldStartPage = 0;
+        int existingNewStartPage = 0;
+        if (syncReading) {
+            oldStartPage = readOldStartPage(oldInfo, oldDir);
+            existingNewStartPage = SpiderQueen.findStartPage(context, newDetail);
+        }
+
         // 4. 一次性扫描目录建立页码索引，按模式处理页面文件
         if (progress != null) {
             progress.emit(context.getString(R.string.gallery_update_progress_processing_pages));
@@ -284,7 +298,26 @@ public class GalleryUpdater {
         }
         if (cancelled) return "Cancelled";
 
-        // ===== 阶段三：触发新下载 =====
+        // ===== 阶段三：同步阅读数据并触发新下载 =====
+
+        if (syncReading) {
+            int mappedStartPage = mapStartPage(oldStartPage, oldPages, newPages, request);
+            int finalStartPage = Math.max(mappedStartPage, existingNewStartPage);
+            if (finalStartPage > 0) {
+                persistNewStartPage(
+                        downloadDir,
+                        newDirname,
+                        newDetail,
+                        newGid,
+                        newToken,
+                        finalStartPage,
+                        request.mode == GalleryUpdateDialog.MODE_FULL_REPLACE
+                );
+            }
+            int copiedRecords = StatsManager.getInstance(context).copyReadingRecordsSync(oldInfo.gid, newGid);
+            Log.i(TAG, "Synced reading data: oldStart=" + oldStartPage + ", finalStart=" + finalStartPage
+                    + ", copiedRecords=" + copiedRecords);
+        }
 
         // 6. 通过 DownloadService 删除旧条目、启动新下载
         //    与下载列表中点击"启动"按钮使用相同的机制
@@ -346,6 +379,174 @@ public class GalleryUpdater {
                 }
             }
         }
+    }
+
+    /**
+     * 读取旧版本的阅读进度（合并 .ehviewer、缓存与数据库中的最大值）。
+     */
+    private int readOldStartPage(@NonNull DownloadInfo oldInfo, @Nullable UniFile oldDir) {
+        int startPage = Math.max(0, SpiderQueen.findStartPage(context, oldInfo));
+        if (oldDir != null && oldDir.isDirectory()) {
+            try {
+                UniFile ehFile = oldDir.findFile(DownloadManager.DOWNLOAD_INFO_FILENAME);
+                if (ehFile != null && ehFile.isFile()) {
+                    SpiderInfo si = SpiderInfo.readHeader(ehFile);
+                    if (si != null && si.startPage > startPage) {
+                        startPage = si.startPage;
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to read old startPage from .ehviewer", t);
+            }
+        }
+        return startPage;
+    }
+
+    /**
+     * 根据更新模式将旧版本的 0-based 阅读进度映射到新版本页码。
+     * 注意：oldStartPage == 0 表示未读，所有模式下均保持为 0，不做偏移。
+     */
+    static int mapStartPage(int oldStartPage, int oldPages, int newPages, @NonNull UpdateRequest request) {
+        if (oldStartPage <= 0 || newPages <= 0) {
+            return 0;
+        }
+        switch (request.mode) {
+            case GalleryUpdateDialog.MODE_UPDATE_BACK:
+            case GalleryUpdateDialog.MODE_FULL_REPLACE:
+                return clampPageIndex(oldStartPage, newPages);
+
+            case GalleryUpdateDialog.MODE_UPDATE_FRONT: {
+                int addedPages = (oldPages > 0 && newPages > oldPages) ? (newPages - oldPages) : 0;
+                return clampPageIndex(oldStartPage + addedPages, newPages);
+            }
+
+            case GalleryUpdateDialog.MODE_CUSTOM: {
+                int oldPage1 = oldStartPage + 1;
+                int oldStart = request.customOldStart;
+                int oldEnd = request.customOldEnd;
+                int newStart = request.customNewStart;
+                int newEnd = request.customNewEnd;
+                if (oldPage1 >= oldStart && oldPage1 <= oldEnd) {
+                    int mapped1 = oldPage1 + (newStart - oldStart);
+                    return clampPageIndex(mapped1 - 1, newPages);
+                } else if (oldPage1 < oldStart) {
+                    return clampPageIndex(newStart - 1, newPages);
+                } else {
+                    // 旧版已读超过保留区间末尾，落到新版保留区间之后的下一页（或末尾）
+                    return clampPageIndex(newEnd, newPages);
+                }
+            }
+
+            case GalleryUpdateDialog.MODE_SMART_INCREMENTAL: {
+                Map<Integer, Integer> mapping = request.smartPageMapping;
+                if (mapping == null || mapping.isEmpty()) {
+                    return clampPageIndex(oldStartPage, newPages);
+                }
+                int oldPage1 = oldStartPage + 1;
+                Integer exactNew1 = mapping.get(oldPage1);
+                if (exactNew1 != null) {
+                    return clampPageIndex(exactNew1 - 1, newPages);
+                }
+                // 未直接命中（如当前页被微改或删除）：寻找最近的已映射旧页按相对偏移推算
+                int bestOld = -1;
+                int bestDist = Integer.MAX_VALUE;
+                for (Integer key : mapping.keySet()) {
+                    if (key == null) {
+                        continue;
+                    }
+                    int dist = Math.abs(key - oldPage1);
+                    if (dist < bestDist || (dist == bestDist && key < bestOld)) {
+                        bestDist = dist;
+                        bestOld = key;
+                    }
+                }
+                if (bestOld > 0) {
+                    Integer bestNew1 = mapping.get(bestOld);
+                    if (bestNew1 != null) {
+                        int estimated1 = bestNew1 + (oldPage1 - bestOld);
+                        return clampPageIndex(estimated1 - 1, newPages);
+                    }
+                }
+                return clampPageIndex(oldStartPage, newPages);
+            }
+
+            default:
+                return clampPageIndex(oldStartPage, newPages);
+        }
+    }
+
+    private static int clampPageIndex(int index, int totalPages) {
+        if (totalPages <= 0 || index <= 0) {
+            return 0;
+        }
+        return Math.min(index, totalPages - 1);
+    }
+
+    /**
+     * 将映射后的阅读进度预写入新版本的 .ehviewer、缓存、数据库及活体 SpiderQueen，
+     * 使随后的 ACTION_START 能直接继承该 startPage。
+     */
+    private void persistNewStartPage(@NonNull UniFile downloadDir,
+                                     @NonNull String newDirname,
+                                     @NonNull GalleryDetail newDetail,
+                                     long newGid,
+                                     @NonNull String newToken,
+                                     int startPage,
+                                     boolean isFullReplace) {
+        if (newDetail.pages <= 0) {
+            return;
+        }
+        SpiderInfo spiderInfo = new SpiderInfo();
+        spiderInfo.gid = newGid;
+        spiderInfo.token = newToken;
+        spiderInfo.pages = newDetail.pages;
+        spiderInfo.startPage = startPage;
+        spiderInfo.previewPages = Math.max(0, newDetail.previewPages);
+        spiderInfo.pTokenMap = new SparseArray<>();
+        if (newDetail.previewSet != null && newDetail.previewSet.size() > 0) {
+            spiderInfo.previewPerPage = newDetail.previewSet.size();
+            for (int i = 0, n = newDetail.previewSet.size(); i < n; i++) {
+                GalleryPageUrlParser.Result r = GalleryPageUrlParser.parse(newDetail.previewSet.getPageUrlAt(i));
+                if (r != null) {
+                    spiderInfo.pTokenMap.put(r.page, r.pToken);
+                }
+            }
+        } else {
+            spiderInfo.previewPerPage = 0;
+        }
+
+        if (!isFullReplace) {
+            try {
+                UniFile newDir = downloadDir.subFile(newDirname);
+                if (newDir != null && newDir.isDirectory()) {
+                    UniFile ehFile = newDir.createFile(DownloadManager.DOWNLOAD_INFO_FILENAME);
+                    if (ehFile != null) {
+                        spiderInfo.write(ehFile.openOutputStream());
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to write pre-populated .ehviewer for gid=" + newGid, t);
+            }
+        }
+
+        try {
+            SpiderQueen.writeSpiderInfoToCache(context, newGid, spiderInfo);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to write SpiderInfoCache for gid=" + newGid, t);
+        }
+
+        try {
+            EhApplication.getSpiderInfoRepository(context).save(spiderInfo, "LOCAL");
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to save SpiderInfoRepository for gid=" + newGid, t);
+        }
+
+        SimpleHandler.getInstance().post(() -> {
+            SpiderQueen queen = SpiderQueen.obtainSpiderQueenIfExists(newGid);
+            if (queen != null) {
+                queen.putStartPage(startPage);
+            }
+        });
     }
 
     /**

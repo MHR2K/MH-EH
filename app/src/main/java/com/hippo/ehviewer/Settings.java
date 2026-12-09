@@ -902,6 +902,17 @@ public class Settings {
         putBoolean(KEY_SYNC_DOWNLOAD_WHILE_READING, value);
     }
 
+    public static final String KEY_SYNC_READING_ON_UPDATE = "sync_reading_on_update";
+    private static final boolean DEFAULT_SYNC_READING_ON_UPDATE = true;
+
+    public static boolean getSyncReadingOnUpdate() {
+        return getBoolean(KEY_SYNC_READING_ON_UPDATE, DEFAULT_SYNC_READING_ON_UPDATE);
+    }
+
+    public static void putSyncReadingOnUpdate(boolean value) {
+        putBoolean(KEY_SYNC_READING_ON_UPDATE, value);
+    }
+
     private static final String KEY_RECENT_DOWNLOAD_LABEL = "recent_download_label";
     private static final String DEFAULT_RECENT_DOWNLOAD_LABEL = null;
 

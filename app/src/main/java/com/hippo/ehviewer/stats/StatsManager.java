@@ -23,6 +23,7 @@ public class StatsManager {
 
     private static volatile StatsManager sInstance;
     private final StatsDatabase mDb;
+    private final ReadingRecordStore mRecordStore;
     private final SimpleDateFormat mDateFormat = new SimpleDateFormat("yyyy-MM-dd", Locale.getDefault());
     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
 
@@ -30,8 +31,20 @@ public class StatsManager {
         void onRecordSaved(long recordId);
     }
 
-    private StatsManager(Context context) {
+    interface ReadingRecordStore {
+        List<ReadingRecord> getValidRecords(long gid);
+        List<Long> getStartTimes(long gid);
+        int insertRecords(long toGid, List<ReadingRecord> records);
+    }
+
+    StatsManager(Context context) {
         mDb = new StatsDatabase(context.getApplicationContext());
+        mRecordStore = new SqliteReadingRecordStore();
+    }
+
+    StatsManager(ReadingRecordStore recordStore) {
+        mDb = null;
+        mRecordStore = recordStore;
     }
 
     public static StatsManager getInstance(Context context) {
@@ -405,6 +418,122 @@ public class StatsManager {
         } catch (Exception e) {
             Log.e(TAG, "Failed to clear reading records for gid=" + gid, e);
             return false;
+        }
+    }
+
+    /**
+     * 将旧版本画廊的阅读记录非破坏性地复制到新版本画廊（按 start_time 2 秒窗口去重）。
+     *
+     * @return 实际复制的记录条数
+     */
+    public int copyReadingRecordsSync(long fromGid, long toGid) {
+        if (fromGid <= 0 || toGid <= 0 || fromGid == toGid) {
+            return 0;
+        }
+        List<ReadingRecord> sourceRecords = (mDb != null)
+                ? getReadingRecords(fromGid)
+                : mRecordStore.getValidRecords(fromGid);
+        if (sourceRecords.isEmpty()) {
+            return 0;
+        }
+        if (mDb != null) {
+            return copyReadingRecordsInSqliteTx(toGid, sourceRecords);
+        }
+        List<Long> existingStartTimes = mRecordStore.getStartTimes(toGid);
+        List<ReadingRecord> toInsert = selectRecordsToCopy(sourceRecords, existingStartTimes);
+        return toInsert.isEmpty() ? 0 : mRecordStore.insertRecords(toGid, toInsert);
+    }
+
+    private int copyReadingRecordsInSqliteTx(long toGid, List<ReadingRecord> sourceRecords) {
+        SQLiteDatabase db = mDb.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            List<Long> existingStartTimes = mRecordStore.getStartTimes(toGid);
+            List<ReadingRecord> toInsert = selectRecordsToCopy(sourceRecords, existingStartTimes);
+            int copied = toInsert.isEmpty() ? 0 : mRecordStore.insertRecords(toGid, toInsert);
+            db.setTransactionSuccessful();
+            return copied;
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to copy reading records to gid=" + toGid, e);
+            return 0;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    static List<ReadingRecord> selectRecordsToCopy(List<ReadingRecord> sourceRecords,
+                                                   List<Long> existingStartTimes) {
+        List<ReadingRecord> toInsert = new ArrayList<>();
+        List<Long> seenStartTimes = new ArrayList<>(existingStartTimes);
+        for (ReadingRecord record : sourceRecords) {
+            if (record.durationSeconds <= 1 && record.pageStart == record.pageEnd) {
+                continue;
+            }
+            if (isDuplicateStartTime(seenStartTimes, record.startTime)) {
+                continue;
+            }
+            toInsert.add(record);
+            seenStartTimes.add(record.startTime);
+        }
+        return toInsert;
+    }
+
+    private static boolean isDuplicateStartTime(List<Long> existingStartTimes, long startTime) {
+        for (long existingTime : existingStartTimes) {
+            if (Math.abs(existingTime - startTime) < 2000) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private final class SqliteReadingRecordStore implements ReadingRecordStore {
+        @Override
+        public List<ReadingRecord> getValidRecords(long gid) {
+            return getReadingRecords(gid);
+        }
+
+        @Override
+        public List<Long> getStartTimes(long gid) {
+            List<Long> times = new ArrayList<>();
+            SQLiteDatabase db = mDb.getReadableDatabase();
+            Cursor cursor = db.query(
+                    StatsDatabase.TABLE_READING_RECORD,
+                    new String[]{StatsDatabase.COL_RECORD_START_TIME},
+                    StatsDatabase.COL_RECORD_GID + " = ?",
+                    new String[]{String.valueOf(gid)},
+                    null, null, null
+            );
+            try {
+                while (cursor.moveToNext()) {
+                    times.add(cursor.getLong(0));
+                }
+            } finally {
+                cursor.close();
+            }
+            return times;
+        }
+
+        @Override
+        public int insertRecords(long toGid, List<ReadingRecord> records) {
+            int copied = 0;
+            SQLiteDatabase db = mDb.getWritableDatabase();
+            for (ReadingRecord record : records) {
+                ContentValues values = new ContentValues();
+                values.put(StatsDatabase.COL_RECORD_GID, toGid);
+                values.put(StatsDatabase.COL_RECORD_TITLE, record.title);
+                values.put(StatsDatabase.COL_RECORD_START_TIME, record.startTime);
+                values.put(StatsDatabase.COL_RECORD_END_TIME, record.endTime);
+                values.put(StatsDatabase.COL_RECORD_DURATION, record.durationSeconds);
+                values.put(StatsDatabase.COL_RECORD_PAGE_START, record.pageStart);
+                values.put(StatsDatabase.COL_RECORD_PAGE_END, record.pageEnd);
+                values.put(StatsDatabase.COL_RECORD_TOTAL_PAGES, record.totalPages);
+                values.put(StatsDatabase.COL_RECORD_COMPLETED, record.completed ? 1 : 0);
+                if (db.insert(StatsDatabase.TABLE_READING_RECORD, null, values) != -1) {
+                    copied++;
+                }
+            }
+            return copied;
         }
     }
 

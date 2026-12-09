@@ -572,7 +572,7 @@ public final class SpiderQueen implements Runnable {
         return startPage;
     }
 
-    private static void writeSpiderInfoToCache(@NonNull Context context, long gid, @NonNull SpiderInfo spiderInfo) {
+    public static void writeSpiderInfoToCache(@NonNull Context context, long gid, @NonNull SpiderInfo spiderInfo) {
         try {
             EhApplication application = (EhApplication) context.getApplicationContext();
             SimpleDiskCache cache = EhApplication.getSpiderInfoCache(application);
