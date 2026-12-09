@@ -176,6 +176,7 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
     }
 
     private static final int REQUEST_CODE_COMMENT_GALLERY = 0;
+    static final int REQUEST_CODE_VIEW_UPDATE_TARGET_DETAIL = 1;
 
     private static final int STATE_INIT = -1;
     private static final int STATE_NORMAL = 0;
@@ -502,7 +503,7 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
         }
     }
 
-    private GalleryInfo getGalleryInfo() {
+    GalleryInfo getGalleryInfo() {
         if (null != mGalleryDetail) {
             return mGalleryDetail;
         } else if (null != mGalleryInfo) {
@@ -792,6 +793,16 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
             bindReadProgress(info);
         }
         updateDownloadLabelBadge();
+        if (myUpdateDialog != null) {
+            View root = getView();
+            if (root != null) {
+                root.post(() -> {
+                    if (getEHContext() != null && myUpdateDialog != null) {
+                        myUpdateDialog.restorePendingModeDialogIfNeeded();
+                    }
+                });
+            }
+        }
     }
 
     @Override
@@ -2202,6 +2213,10 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
             }
             mGalleryDetail.comments = comments;
             bindComments(comments.comments);
+        } else if (requestCode == REQUEST_CODE_VIEW_UPDATE_TARGET_DETAIL) {
+            if (myUpdateDialog != null) {
+                myUpdateDialog.markPendingModeDialogRestoreReady();
+            }
         } else {
             super.onSceneResult(requestCode, resultCode, data);
         }

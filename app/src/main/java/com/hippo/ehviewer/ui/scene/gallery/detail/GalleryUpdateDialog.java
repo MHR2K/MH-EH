@@ -9,6 +9,7 @@ import android.os.Bundle;
 import android.text.Editable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
@@ -99,12 +100,49 @@ public class GalleryUpdateDialog {
         void onUpdateConfirm(UpdateRequest request);
     }
 
+    private static class PendingModeDialogState {
+        final GalleryDetail targetOldDetail;
+        final NewVersion newVersion;
+        @Nullable
+        final DownloadInfo targetOldInfo;
+        @Nullable
+        final GalleryDetail newDetail;
+        final int selectedMode;
+        final String oldStartText;
+        final String oldEndText;
+        final String newStartText;
+        final String newEndText;
+        boolean readyToRestore = false;
+
+        PendingModeDialogState(GalleryDetail targetOldDetail,
+                               NewVersion newVersion,
+                               @Nullable DownloadInfo targetOldInfo,
+                               @Nullable GalleryDetail newDetail,
+                               int selectedMode,
+                               String oldStartText,
+                               String oldEndText,
+                               String newStartText,
+                               String newEndText) {
+            this.targetOldDetail = targetOldDetail;
+            this.newVersion = newVersion;
+            this.targetOldInfo = targetOldInfo;
+            this.newDetail = newDetail;
+            this.selectedMode = selectedMode;
+            this.oldStartText = oldStartText;
+            this.oldEndText = oldEndText;
+            this.newStartText = newStartText;
+            this.newEndText = newEndText;
+        }
+    }
+
     private final GalleryDetailScene detailScene;
     private final Context context;
 
     private GalleryDetail galleryDetail;
     private AlertDialog currentDialog;
     private OnUpdateConfirmListener updateConfirmListener;
+    @Nullable
+    private PendingModeDialogState pendingModeState;
 
     public GalleryUpdateDialog(GalleryDetailScene scene, Context context) {
         this.detailScene = scene;
@@ -563,6 +601,14 @@ public class GalleryUpdateDialog {
                                       NewVersion newVersion,
                                       @Nullable DownloadInfo targetOldInfo,
                                       @Nullable GalleryDetail newDetail) {
+        showUpdateModeDialog(targetOldDetail, newVersion, targetOldInfo, newDetail, null);
+    }
+
+    private void showUpdateModeDialog(GalleryDetail targetOldDetail,
+                                      NewVersion newVersion,
+                                      @Nullable DownloadInfo targetOldInfo,
+                                      @Nullable GalleryDetail newDetail,
+                                      @Nullable PendingModeDialogState restoreState) {
         if (currentDialog != null) {
             currentDialog.dismiss();
         }
@@ -623,9 +669,18 @@ public class GalleryUpdateDialog {
             etOldEnd.setHint(String.valueOf(targetOldDetail.pages));
         }
 
-        // 默认选中"更新后方"
-        modeGroup.check(R.id.mode_update_back);
-        customLayout.setVisibility(View.GONE);
+        if (restoreState != null) {
+            modeGroup.check(getRadioIdForMode(restoreState.selectedMode));
+            customLayout.setVisibility(restoreState.selectedMode == MODE_CUSTOM ? View.VISIBLE : View.GONE);
+            etOldStart.setText(restoreState.oldStartText);
+            etOldEnd.setText(restoreState.oldEndText);
+            etNewStart.setText(restoreState.newStartText);
+            etNewEnd.setText(restoreState.newEndText);
+        } else {
+            // 默认选中"更新后方"
+            modeGroup.check(R.id.mode_update_back);
+            customLayout.setVisibility(View.GONE);
+        }
 
         // 切换自定义模式时显示/隐藏输入区域
         modeGroup.setOnCheckedChangeListener((group, checkedId) -> {
@@ -709,17 +764,55 @@ public class GalleryUpdateDialog {
             });
         }
 
+        GalleryInfo currentSceneInfo = detailScene.getGalleryInfo();
+        boolean isOnNewVersionPage = (newDetail != null)
+                || (currentSceneInfo != null && targetOldDetail != null && currentSceneInfo.gid != targetOldDetail.gid);
+
+        int neutralBtnTextRes = isOnNewVersionPage
+                ? R.string.gallery_old_version_view_detail
+                : R.string.gallery_update_view_detail;
+        String detailUrlToOpen = null;
+        if (isOnNewVersionPage) {
+            String oldToken = targetOldDetail != null && !TextUtils.isEmpty(targetOldDetail.token)
+                    ? targetOldDetail.token
+                    : (resolvedOldInfo != null ? resolvedOldInfo.token : null);
+            if (targetOldDetail != null && targetOldDetail.gid > 0 && !TextUtils.isEmpty(oldToken)) {
+                detailUrlToOpen = EhUrl.getGalleryDetailUrl(targetOldDetail.gid, oldToken);
+            }
+        } else if (newVersion != null) {
+            detailUrlToOpen = newVersion.versionUrl;
+        }
+
         AlertDialog.Builder builder = new AlertDialog.Builder(context);
         builder.setTitle(R.string.gallery_update_mode_title)
-                .setView(dialogView)
-                .setNeutralButton(R.string.gallery_update_view_detail, (dialog, which) -> {
-                    dialog.dismiss();
-                    Announcer announcer = createAnnouncerFromClipboardUrl(newVersion.versionUrl);
-                    if (announcer != null) {
-                        detailScene.startScene(announcer);
-                    }
-                })
-                .setNegativeButton(R.string.cancel, (dialog, which) -> dialog.dismiss())
+                .setView(dialogView);
+
+        if (!TextUtils.isEmpty(detailUrlToOpen)) {
+            final String targetUrl = detailUrlToOpen;
+            builder.setNeutralButton(neutralBtnTextRes, (dialog, which) -> {
+                pendingModeState = new PendingModeDialogState(
+                        targetOldDetail,
+                        newVersion,
+                        resolvedOldInfo,
+                        loadedNewDetail[0],
+                        getSelectedMode(modeGroup),
+                        etOldStart.getText().toString(),
+                        etOldEnd.getText().toString(),
+                        etNewStart.getText().toString(),
+                        etNewEnd.getText().toString()
+                );
+                dialog.dismiss();
+                Announcer announcer = createAnnouncerFromClipboardUrl(targetUrl);
+                if (announcer != null) {
+                    announcer.setRequestCode(detailScene, GalleryDetailScene.REQUEST_CODE_VIEW_UPDATE_TARGET_DETAIL);
+                    detailScene.startScene(announcer);
+                } else {
+                    pendingModeState = null;
+                }
+            });
+        }
+
+        builder.setNegativeButton(R.string.cancel, (dialog, which) -> dialog.dismiss())
                 .setPositiveButton(R.string.gallery_update_next, (dialog, which) -> {
                     int mode = getSelectedMode(modeGroup);
                     if (resolvedOldInfo != null && resolvedOldInfo.pages <= 0 && targetOldDetail != null && targetOldDetail.pages > 0) {
@@ -770,6 +863,32 @@ public class GalleryUpdateDialog {
         if (checkedId == R.id.mode_full_replace) return MODE_FULL_REPLACE;
         if (checkedId == R.id.mode_custom) return MODE_CUSTOM;
         return MODE_UPDATE_BACK;
+    }
+
+    private int getRadioIdForMode(int mode) {
+        switch (mode) {
+            case MODE_UPDATE_FRONT: return R.id.mode_update_front;
+            case MODE_FULL_REPLACE: return R.id.mode_full_replace;
+            case MODE_CUSTOM: return R.id.mode_custom;
+            case MODE_UPDATE_BACK:
+            default:
+                return R.id.mode_update_back;
+        }
+    }
+
+    public void markPendingModeDialogRestoreReady() {
+        if (pendingModeState != null) {
+            pendingModeState.readyToRestore = true;
+        }
+    }
+
+    public void restorePendingModeDialogIfNeeded() {
+        if (pendingModeState == null || !pendingModeState.readyToRestore) {
+            return;
+        }
+        PendingModeDialogState state = pendingModeState;
+        pendingModeState = null;
+        showUpdateModeDialog(state.targetOldDetail, state.newVersion, state.targetOldInfo, state.newDetail, state);
     }
 
     /**
