@@ -19,6 +19,8 @@ package com.hippo.ehviewer.util;
 import org.junit.Test;
 
 import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 public class PageRangeParserTest {
 
@@ -63,6 +65,25 @@ public class PageRangeParserTest {
         assertArrayEquals(new int[]{0, 1, 2, 3, 4}, PageRangeParser.parse("1-4, 3-5, 2", 100));
         // Spacing tolerance
         assertArrayEquals(new int[]{0, 1, 2, 4}, PageRangeParser.parse("  1 - 3 ,   5  ", 100));
+    }
+
+    @Test
+    public void testParseWithDetails() {
+        PageRangeParser.ParseResult clean = PageRangeParser.parseWithDetails("1-3, 5", 10);
+        assertArrayEquals(new int[]{0, 1, 2, 4}, clean.pages);
+        assertFalse(clean.hasInvalidTokens);
+
+        PageRangeParser.ParseResult withBadToken = PageRangeParser.parseWithDetails("1-3, abc, 5", 10);
+        assertArrayEquals(new int[]{0, 1, 2, 4}, withBadToken.pages);
+        assertTrue(withBadToken.hasInvalidTokens);
+
+        PageRangeParser.ParseResult withOutOfRange = PageRangeParser.parseWithDetails("2, 8-15", 10);
+        assertArrayEquals(new int[]{1, 7, 8, 9}, withOutOfRange.pages);
+        assertTrue(withOutOfRange.hasInvalidTokens);
+
+        PageRangeParser.ParseResult onlyInvalid = PageRangeParser.parseWithDetails("abc, 99", 10);
+        assertArrayEquals(new int[0], onlyInvalid.pages);
+        assertTrue(onlyInvalid.hasInvalidTokens);
     }
 }
 

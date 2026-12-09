@@ -26,6 +26,17 @@ public final class PageRangeParser {
     private PageRangeParser() {
     }
 
+    public static final class ParseResult {
+        @NonNull
+        public final int[] pages;
+        public final boolean hasInvalidTokens;
+
+        public ParseResult(@NonNull int[] pages, boolean hasInvalidTokens) {
+            this.pages = pages;
+            this.hasInvalidTokens = hasInvalidTokens;
+        }
+    }
+
     /**
      * Parses a page expression string into an array of 0-based page indices.
      * Supports formats like:
@@ -39,13 +50,21 @@ public final class PageRangeParser {
      */
     @NonNull
     public static int[] parse(@Nullable String input, int maxPages) {
+        return parseWithDetails(input, maxPages).pages;
+    }
+
+    /**
+     * Parses a page expression string and reports whether any invalid or out-of-range tokens were ignored.
+     */
+    @NonNull
+    public static ParseResult parseWithDetails(@Nullable String input, int maxPages) {
         if (input == null || maxPages <= 0) {
-            return new int[0];
+            return new ParseResult(new int[0], input != null && !input.trim().isEmpty());
         }
 
         String cleaned = input.trim();
         if (cleaned.isEmpty()) {
-            return new int[0];
+            return new ParseResult(new int[0], false);
         }
 
         // Normalize spaces around range separators like "1 - 3" -> "1-3"
@@ -54,6 +73,7 @@ public final class PageRangeParser {
         // Split by English/Chinese commas, semicolons, and spaces
         String[] tokens = cleaned.split("[,，;；\\s]+");
         TreeSet<Integer> indexSet = new TreeSet<>();
+        boolean hasInvalidTokens = false;
 
         for (String token : tokens) {
             if (token.isEmpty()) {
@@ -72,27 +92,33 @@ public final class PageRangeParser {
                 try {
                     int p1 = Integer.parseInt(startStr);
                     int p2 = Integer.parseInt(endStr);
-                    int start = Math.min(p1, p2);
-                    int end = Math.max(p1, p2);
+                    int rawStart = Math.min(p1, p2);
+                    int rawEnd = Math.max(p1, p2);
+
+                    if (rawStart < 1 || rawEnd > maxPages) {
+                        hasInvalidTokens = true;
+                    }
 
                     // Clamp to [1, maxPages]
-                    start = Math.max(1, start);
-                    end = Math.min(maxPages, end);
+                    int start = Math.max(1, rawStart);
+                    int end = Math.min(maxPages, rawEnd);
 
                     for (int p = start; p <= end; p++) {
                         indexSet.add(p - 1);
                     }
                 } catch (NumberFormatException ignored) {
-                    // Ignore malformed token
+                    hasInvalidTokens = true;
                 }
             } else {
                 try {
                     int page = Integer.parseInt(token.trim());
                     if (page >= 1 && page <= maxPages) {
                         indexSet.add(page - 1);
+                    } else {
+                        hasInvalidTokens = true;
                     }
                 } catch (NumberFormatException ignored) {
-                    // Ignore malformed token
+                    hasInvalidTokens = true;
                 }
             }
         }
@@ -102,6 +128,6 @@ public final class PageRangeParser {
         for (int idx : indexSet) {
             result[i++] = idx;
         }
-        return result;
+        return new ParseResult(result, hasInvalidTokens);
     }
 }

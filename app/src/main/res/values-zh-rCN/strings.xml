@@ -1321,8 +1321,13 @@
     <string name="download_range_dialog_message">画廊共 %1$d 页。请输入要下载的页码或区间（如 1-10, 15, 20-30）：</string>
     <string name="download_range_dialog_hint">例如：1-10, 15, 20-30</string>
     <string name="download_range_selected_count">已选 %1$d 页</string>
+    <string name="download_range_selected_with_ignored">已选 %1$d 页（已忽略无效或越界部分）</string>
     <string name="download_range_invalid">请输入有效的页码范围</string>
     <string name="download_range_started">已开始下载（共 %1$d 页）</string>
+    <string name="download_range_busy">当前画廊正在下载或等待中，请先暂停后再指定页面下载</string>
+    <string name="download_partial_dialog_title">范围下载</string>
+    <string name="download_partial_dialog_message">下载「%2$s」的第 1-%1$d 页？</string>
+    <string name="download_partial_started">已开始下载（第 1-%1$d 页）</string>
     <string name="page_original_prefix">原第 %1$d 页</string>
 
 </resources>

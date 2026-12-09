@@ -57,6 +57,8 @@ import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.client.data.GalleryPreview;
 import com.hippo.ehviewer.client.data.PreviewSet;
 import com.hippo.ehviewer.client.exception.EhException;
+import com.hippo.ehviewer.dao.DownloadInfo;
+import com.hippo.ehviewer.download.DownloadManager;
 import com.hippo.ehviewer.download.DownloadService;
 import com.hippo.ehviewer.event.GalleryActivityEvent;
 import com.hippo.ehviewer.ui.GalleryActivity;
@@ -279,6 +281,11 @@ public class GalleryPreviewsScene extends ToolbarScene implements EasyRecyclerVi
             return;
         }
 
+        if (isDownloadBusy(context, mGalleryInfo.gid)) {
+            Toast.makeText(context, R.string.download_range_busy, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
         int maxPages = mGalleryInfo.pages;
         if (maxPages <= 0 && mHelper != null) {
             maxPages = mHelper.getPages();
@@ -348,10 +355,14 @@ public class GalleryPreviewsScene extends ToolbarScene implements EasyRecyclerVi
                         okButton.setEnabled(false);
                         return;
                     }
-                    int[] parsed = PageRangeParser.parse(text, totalPages);
-                    if (parsed.length > 0) {
+                    PageRangeParser.ParseResult parsed = PageRangeParser.parseWithDetails(text, totalPages);
+                    if (parsed.pages.length > 0) {
                         tipView.setTextColor(defaultTipColor);
-                        tipView.setText(context.getString(R.string.download_range_selected_count, parsed.length));
+                        if (parsed.hasInvalidTokens) {
+                            tipView.setText(context.getString(R.string.download_range_selected_with_ignored, parsed.pages.length));
+                        } else {
+                            tipView.setText(context.getString(R.string.download_range_selected_count, parsed.pages.length));
+                        }
                         okButton.setEnabled(true);
                     } else {
                         tipView.setTextColor(Color.RED);
@@ -362,6 +373,11 @@ public class GalleryPreviewsScene extends ToolbarScene implements EasyRecyclerVi
             });
 
             okButton.setOnClickListener(v -> {
+                if (isDownloadBusy(context, mGalleryInfo.gid)) {
+                    Toast.makeText(context, R.string.download_range_busy, Toast.LENGTH_SHORT).show();
+                    dialog.dismiss();
+                    return;
+                }
                 String text = inputView.getText().toString().trim();
                 int[] selectedPages = PageRangeParser.parse(text, totalPages);
                 if (selectedPages.length == 0) {
@@ -384,6 +400,12 @@ public class GalleryPreviewsScene extends ToolbarScene implements EasyRecyclerVi
         dialog.show();
     }
 
+    private static boolean isDownloadBusy(@NonNull Context context, long gid) {
+        DownloadManager dm = EhApplication.getDownloadManager(context);
+        int state = dm.getDownloadState(gid);
+        return state == DownloadInfo.STATE_DOWNLOAD || state == DownloadInfo.STATE_WAIT;
+    }
+
     @Override
     public boolean onItemLongClick(EasyRecyclerView parent, View view, int position, long id) {
         Context context = getEHContext();
@@ -396,19 +418,28 @@ public class GalleryPreviewsScene extends ToolbarScene implements EasyRecyclerVi
             return false;
         }
 
+        if (isDownloadBusy(context, mGalleryInfo.gid)) {
+            Toast.makeText(context, R.string.download_range_busy, Toast.LENGTH_SHORT).show();
+            return true;
+        }
+
         int page = p.getPosition() + 1; // 1-indexed for display
         String title = mGalleryInfo.title != null ? mGalleryInfo.title : "";
 
         new AlertDialog.Builder(context)
-                .setTitle("范围下载")
-                .setMessage("下载「" + title + "」的第1-" + page + "页？")
+                .setTitle(R.string.download_partial_dialog_title)
+                .setMessage(context.getString(R.string.download_partial_dialog_message, page, title))
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                    if (isDownloadBusy(context, mGalleryInfo.gid)) {
+                        Toast.makeText(context, R.string.download_range_busy, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
                     Intent intent = new Intent(context, DownloadService.class);
                     intent.setAction(DownloadService.ACTION_START_PARTIAL);
                     intent.putExtra(DownloadService.KEY_GALLERY_INFO, mGalleryInfo);
                     intent.putExtra(DownloadService.KEY_END_PAGE, page);
                     context.startService(intent);
-                    Toast.makeText(context, "已开始下载（第1-" + page + "页）", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(context, context.getString(R.string.download_partial_started, page), Toast.LENGTH_SHORT).show();
                     finish();
                 })
                 .setNegativeButton(android.R.string.cancel, null)

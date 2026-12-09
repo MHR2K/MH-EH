@@ -1467,7 +1467,12 @@
     <string name="download_range_dialog_message">Total %1$d pages in gallery. Enter pages or ranges to download (e.g. 1-10, 15, 20-30):</string>
     <string name="download_range_dialog_hint">e.g. 1-10, 15, 20-30</string>
     <string name="download_range_selected_count">%1$d page(s) selected</string>
+    <string name="download_range_selected_with_ignored">%1$d page(s) selected (invalid or out-of-range parts ignored)</string>
     <string name="download_range_invalid">Please enter a valid page range</string>
     <string name="download_range_started">Download started (%1$d pages)</string>
+    <string name="download_range_busy">This gallery is currently downloading or waiting. Please pause it first.</string>
+    <string name="download_partial_dialog_title">Range Download</string>
+    <string name="download_partial_dialog_message">Download pages 1-%1$d of "%2$s"?</string>
+    <string name="download_partial_started">Download started (pages 1-%1$d)</string>
     <string name="page_original_prefix">Orig p.%1$d</string>
 </resources>

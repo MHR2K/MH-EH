@@ -82,10 +82,13 @@ import java.io.OutputStream;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Queue;
+import java.util.Set;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.ConcurrentHashMap;
@@ -224,6 +227,14 @@ public final class SpiderQueen implements Runnable {
         OSUtils.checkMainLoop();
 
         SpiderQueen queen = sQueenMap.get(galleryInfo.gid);
+        if (queen != null && mode == MODE_DOWNLOAD
+                && selectedPages != null && selectedPages.length > 0
+                && queen.mReadReference == 0 && queen.mDownloadReference == 0) {
+            // 释放处于 3s 延迟窗口内、无任何引用的旧阅读实例，避免复用裁剪后的旧 SpiderInfo
+            queen.stop();
+            sQueenMap.remove(galleryInfo.gid);
+            queen = null;
+        }
         if (queen == null) {
             EhApplication application = (EhApplication) context.getApplicationContext();
             queen = new SpiderQueen(application, galleryInfo);
@@ -238,19 +249,37 @@ public final class SpiderQueen implements Runnable {
             queen.tryToEnsureWorkers();
             queen.start();
         } else {
+            boolean needAsyncRefreshForSelected = false;
             if (selectedPages != null && selectedPages.length > 0) {
                 queen.mSelectedPages = selectedPages;
                 queen.mSelectedPageIndex = 0;
                 queen.mSpiderDen.setPageMapping(false, null);
+                SpiderInfo existingInfo = queen.mSpiderInfo.get();
+                int maxSelected = selectedPages[selectedPages.length - 1];
+                if (mode == MODE_DOWNLOAD && (existingInfo == null
+                        || existingInfo.originalPages != null
+                        || existingInfo.pages <= maxSelected
+                        || (galleryInfo.pages > 0 && existingInfo.pages != galleryInfo.pages))) {
+                    needAsyncRefreshForSelected = true;
+                }
             }
             if (endPage > 0) {
                 queen.mEndPage = endPage;
             }
-            // Set mode
+            // Set mode（若需刷新完整 SpiderInfo，先置空 mPageStateArray 避免 updateMode 提前以旧长度拉起 Worker）
+            if (needAsyncRefreshForSelected) {
+                synchronized (queen.mPageStateLock) {
+                    queen.mPageStateArray = null;
+                }
+            }
             queen.setMode(mode);
-            queen.tryToEnsureWorkers();
+            if (needAsyncRefreshForSelected) {
+                queen.refreshFullSpiderInfoForSelectedPagesAsync(selectedPages);
+            } else {
+                queen.tryToEnsureWorkers();
+            }
             if (mode == MODE_READ) {
-                queen.reloadSpiderInfoIfChanged();
+                IoThreadPoolExecutor.getInstance().execute(queen::reloadSpiderInfoIfChanged);
             }
         }
         return queen;
@@ -305,13 +334,27 @@ public final class SpiderQueen implements Runnable {
         mSpiderDen.setPageMapping(useMapping, useMapping ? spiderInfo.originalPages : null);
     }
 
-    public synchronized void postProcessSelectedPagesCompletion(@Nullable UniFile downloadDir) {
+    public static final class SelectedPagesCompletionSnapshot {
+        @NonNull
+        public final SpiderInfo spiderInfo;
+        @NonNull
+        public final int[] completedSelectedPages;
+
+        SelectedPagesCompletionSnapshot(@NonNull SpiderInfo spiderInfo, @NonNull int[] completedSelectedPages) {
+            this.spiderInfo = spiderInfo;
+            this.completedSelectedPages = completedSelectedPages;
+        }
+    }
+
+    @Nullable
+    public synchronized SelectedPagesCompletionSnapshot applySelectedPagesCompletionInMemory(@NonNull Context context) {
         if (mSelectedPages == null) {
-            return;
+            return null;
         }
         int[] completedSelectedPages = mSelectedPages;
         int count = completedSelectedPages.length;
         SpiderInfo spiderInfo = mSpiderInfo.get();
+        SelectedPagesCompletionSnapshot snapshot = null;
         if (spiderInfo != null) {
             spiderInfo.pages = count;
             spiderInfo.originalPages = completedSelectedPages;
@@ -330,26 +373,138 @@ public final class SpiderQueen implements Runnable {
             }
             spiderInfo.pTokenMap = newTokens;
 
-            // 优先直接写入本地下载目录的 .ehviewer 文件
-            if (downloadDir != null && downloadDir.isDirectory()) {
-                UniFile file = downloadDir.createFile(SPIDER_INFO_FILENAME);
-                if (file != null) {
-                    try {
-                        spiderInfo.write(file.openOutputStream());
-                    } catch (Throwable e) {
-                        Log.e(TAG, "Failed to write " + SPIDER_INFO_FILENAME + " in downloadDir", e);
-                    }
-                }
-            }
+            SpiderInfo copy = new SpiderInfo();
+            copy.startPage = spiderInfo.startPage;
+            copy.gid = spiderInfo.gid;
+            copy.token = spiderInfo.token;
+            copy.pages = spiderInfo.pages;
+            copy.previewPages = spiderInfo.previewPages;
+            copy.previewPerPage = spiderInfo.previewPerPage;
+            copy.pTokenMap = newTokens.clone();
+            copy.originalPages = completedSelectedPages.clone();
+            copy.pendingPages = null;
+            snapshot = new SelectedPagesCompletionSnapshot(copy, completedSelectedPages.clone());
 
-            // 重新持久化写入缓存及 spider_info.db
-            writeSpiderInfoToLocal(spiderInfo);
-            EhApplication.getSpiderInfoRepository(EhApplication.getInstance())
-                    .saveCompletedPageMapping(spiderInfo, completedSelectedPages);
+            // 同步更新仓库内存缓存，确保紧接着进入阅读器立即生效
+            EhApplication.getSpiderInfoRepository(context).saveCompletedPageMappingInMemoryOnly(copy, snapshot.completedSelectedPages);
         }
         mSelectedPages = null;
         mSelectedPageIndex = 0;
         syncPageMappingFlag(spiderInfo);
+        if (mReadReference > 0 && spiderInfo != null) {
+            synchronized (mPageStateLock) {
+                mPageStateArray = new int[count];
+            }
+            notifyGetPages(count);
+        }
+        return snapshot;
+    }
+
+    public static void persistSelectedPagesCompletion(@NonNull Context context,
+                                                      @NonNull GalleryInfo galleryInfo,
+                                                      @NonNull SelectedPagesCompletionSnapshot snapshot,
+                                                      boolean persistMappingToDb) {
+        UniFile downloadDir = SpiderDen.getGalleryDownloadDir(galleryInfo);
+        if (downloadDir != null && downloadDir.isDirectory()) {
+            UniFile file = downloadDir.createFile(SPIDER_INFO_FILENAME);
+            if (file != null) {
+                try {
+                    snapshot.spiderInfo.write(file.openOutputStream());
+                } catch (Throwable e) {
+                    Log.e(TAG, "Failed to write " + SPIDER_INFO_FILENAME + " in downloadDir", e);
+                }
+            }
+            // 若此前下载过更多页，清理不在本次选定范围内的旧散图，保持文件夹/CBZ与映射一致
+            if (!com.hippo.ehviewer.util.CbzUtils.isCbzMode(downloadDir)) {
+                pruneUnselectedImageFiles(downloadDir, snapshot.completedSelectedPages);
+            }
+        }
+
+        writeSpiderInfoToCache(context, galleryInfo.gid, snapshot.spiderInfo);
+        if (persistMappingToDb) {
+            EhApplication.getSpiderInfoRepository(context)
+                    .saveCompletedPageMapping(snapshot.spiderInfo, snapshot.completedSelectedPages);
+        }
+    }
+
+    private static void pruneUnselectedImageFiles(@NonNull UniFile downloadDir, @NonNull int[] selectedPages) {
+        Set<Integer> keepOneBased = new HashSet<>(selectedPages.length);
+        for (int idx : selectedPages) {
+            if (idx >= 0) {
+                keepOneBased.add(idx + 1);
+            }
+        }
+        UniFile[] files = downloadDir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (UniFile file : files) {
+            if (file == null || !file.isFile()) {
+                continue;
+            }
+            String name = file.getName();
+            if (name == null || name.length() <= 8) {
+                continue;
+            }
+            String lower = name.toLowerCase(java.util.Locale.US);
+            if (!StringUtils.endsWith(lower, GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS)) {
+                continue;
+            }
+            try {
+                int pageNum = Integer.parseInt(name.substring(0, 8));
+                if (!keepOneBased.contains(pageNum)) {
+                    file.delete();
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+    }
+
+    public synchronized void postProcessSelectedPagesCompletion(@Nullable UniFile downloadDir) {
+        EhApplication app = EhApplication.getInstance();
+        SelectedPagesCompletionSnapshot snapshot = applySelectedPagesCompletionInMemory(app);
+        if (snapshot != null) {
+            persistSelectedPagesCompletion(app, mGalleryInfo, snapshot, true);
+        }
+    }
+
+    private void refreshFullSpiderInfoForSelectedPagesAsync(@NonNull int[] selectedPages) {
+        IoThreadPoolExecutor.getInstance().execute(() -> {
+            if (mQueenThread == null || Thread.currentThread().isInterrupted()) {
+                return;
+            }
+            SpiderInfo fresh = readSpiderInfoFromInternet();
+            if (fresh != null) {
+                fresh.originalPages = null;
+                fresh.pendingPages = selectedPages;
+                mSpiderInfo.set(fresh);
+                syncPageMappingFlag(fresh);
+                writeSpiderInfoToLocal(fresh);
+                synchronized (mPageStateLock) {
+                    mPageStateArray = new int[fresh.pages];
+                    mDownloadedPages.set(0);
+                    mFinishedPages.set(0);
+                    mPageErrorMap.clear();
+                    mPagePercentMap.clear();
+                }
+                notifyGetPages(fresh.pages);
+                ensureWorkers();
+                return;
+            }
+            SpiderInfo fallback = mSpiderInfo.get();
+            if (fallback != null && fallback.pages > 0) {
+                synchronized (mPageStateLock) {
+                    mPageStateArray = new int[fallback.pages];
+                    mDownloadedPages.set(0);
+                    mFinishedPages.set(0);
+                    mPageErrorMap.clear();
+                    mPagePercentMap.clear();
+                }
+                ensureWorkers();
+            } else {
+                notifyFinish();
+            }
+        });
     }
 
     /**
@@ -361,6 +516,10 @@ public final class SpiderQueen implements Runnable {
         if (spiderInfo != null) {
             spiderInfo.pages = newPages;
             spiderInfo.startPage = newStartPage;
+            if (spiderInfo.originalPages != null && spiderInfo.originalPages.length > newPages && newPages >= 0) {
+                spiderInfo.originalPages = Arrays.copyOf(spiderInfo.originalPages, newPages);
+                syncPageMappingFlag(spiderInfo);
+            }
             Log.d(TAG, "Updated SpiderInfo in memory: pages=" + newPages + ", startPage=" + newStartPage + " for gid=" + mGalleryInfo.gid);
 
             // 异步写入到本地文件，确保持久化
@@ -1125,7 +1284,10 @@ public final class SpiderQueen implements Runnable {
         SpiderInfo latest = readSpiderInfoFromLocal(true);
         if (latest != null) {
             SpiderInfo current = mSpiderInfo.get();
-            if (current == null || latest.pages != current.pages || latest.originalPages != null) {
+            boolean changed = current == null
+                    || latest.pages != current.pages
+                    || !Arrays.equals(latest.originalPages, current.originalPages);
+            if (changed) {
                 mSpiderInfo.set(latest);
                 syncPageMappingFlag(latest);
                 synchronized (mPageStateLock) {
@@ -1361,16 +1523,29 @@ public final class SpiderQueen implements Runnable {
         // Read spider info
         SpiderInfo spiderInfo = readSpiderInfoFromLocal();
 
-        // 若当前为选页下载，且本地 .ehviewer 来自之前的局部下载（页数被裁剪或已带映射），需重新拉取完整画廊信息
+        // 若当前为选页下载，且本地 .ehviewer 来自之前的局部下载或信息不完整，需重新拉取完整画廊信息
         if (mSelectedPages != null && mSelectedPages.length > 0 && spiderInfo != null) {
             int maxSelected = mSelectedPages[mSelectedPages.length - 1];
-            if (spiderInfo.originalPages != null || spiderInfo.pages <= maxSelected) {
+            boolean needsRefresh = spiderInfo.originalPages != null
+                    || spiderInfo.pages <= maxSelected
+                    || (mGalleryInfo.pages > 0 && spiderInfo.pages != mGalleryInfo.pages)
+                    || spiderInfo.pTokenMap == null
+                    || spiderInfo.pTokenMap.size() == 0;
+            if (needsRefresh) {
                 SpiderInfo fresh = readSpiderInfoFromInternet();
                 if (fresh != null) {
                     spiderInfo = fresh;
+                } else if (spiderInfo.pages <= maxSelected) {
+                    spiderInfo = null;
                 }
             }
+            if (spiderInfo != null) {
+                spiderInfo.originalPages = null;
+                spiderInfo.pendingPages = mSelectedPages;
+            }
+        } else if (mSelectedPages == null && mEndPage <= 0 && mDownloadReference > 0 && spiderInfo != null) {
             spiderInfo.originalPages = null;
+            spiderInfo.pendingPages = null;
         }
 
         // Check interrupted
@@ -1381,6 +1556,9 @@ public final class SpiderQueen implements Runnable {
         // Spider info from internet
         if (spiderInfo == null) {
             spiderInfo = readSpiderInfoFromInternet();
+            if (spiderInfo != null && mSelectedPages != null && mSelectedPages.length > 0) {
+                spiderInfo.pendingPages = mSelectedPages;
+            }
         }
 
         // Error! Can't get spiderInfo

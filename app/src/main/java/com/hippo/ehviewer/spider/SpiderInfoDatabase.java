@@ -16,7 +16,7 @@ import com.hippo.util.SqlUtils;
 
 import org.json.JSONObject;
 
-class SpiderInfoDatabase {
+class SpiderInfoDatabase implements SpiderInfoStore {
 
 	private static final String TABLE_NAME = "SPIDER_INFO";
 	private static final String COLUMN_GID = "GID";
@@ -56,8 +56,9 @@ class SpiderInfoDatabase {
 		db = helper.getWritableDatabase();
 	}
 
+	@Override
 	@Nullable
-	synchronized SpiderInfo get(long gid) {
+	public synchronized SpiderInfo get(long gid) {
 		Cursor cursor = null;
 		try {
 			cursor = db.rawQuery("SELECT * FROM " + TABLE_NAME + " WHERE " + COLUMN_GID + "=?", new String[]{Long.toString(gid)});
@@ -82,7 +83,8 @@ class SpiderInfoDatabase {
 		}
 	}
 
-	synchronized void upsert(@NonNull SpiderInfo info, @NonNull String source) {
+	@Override
+	public synchronized void upsert(@NonNull SpiderInfo info, @NonNull String source) {
 		ContentValues values = new ContentValues();
 		values.put(COLUMN_TOKEN, info.token);
 		values.put(COLUMN_START_PAGE, info.startPage);
@@ -106,10 +108,10 @@ class SpiderInfoDatabase {
 		}
 	}
 
-	synchronized void savePendingPages(long gid, @Nullable String token, int pages, @NonNull int[] pendingPages) {
+	@Override
+	public synchronized void savePendingPages(long gid, @Nullable String token, int pages, @NonNull int[] pendingPages) {
 		ContentValues values = new ContentValues();
 		values.put(COLUMN_PENDING_PAGES, PageMappingHelper.encodePages(pendingPages));
-		values.putNull(COLUMN_ORIGINAL_PAGES);
 		values.put(COLUMN_UPDATED_AT, System.currentTimeMillis());
 		int updated = db.update(TABLE_NAME, values, COLUMN_GID + "=?", new String[]{Long.toString(gid)});
 		if (updated == 0) {
@@ -123,7 +125,15 @@ class SpiderInfoDatabase {
 		}
 	}
 
-	synchronized void saveCompletedPageMapping(@NonNull SpiderInfo info, @NonNull int[] originalPages) {
+	@Override
+	public synchronized void clearPendingPages(long gid) {
+		ContentValues values = new ContentValues();
+		values.putNull(COLUMN_PENDING_PAGES);
+		db.update(TABLE_NAME, values, COLUMN_GID + "=?", new String[]{Long.toString(gid)});
+	}
+
+	@Override
+	public synchronized void saveCompletedPageMapping(@NonNull SpiderInfo info, @NonNull int[] originalPages) {
 		ContentValues values = new ContentValues();
 		values.put(COLUMN_TOKEN, info.token);
 		values.put(COLUMN_START_PAGE, info.startPage);
@@ -139,14 +149,16 @@ class SpiderInfoDatabase {
 		}
 	}
 
-	synchronized void clearPageMappings(long gid) {
+	@Override
+	public synchronized void clearPageMappings(long gid) {
 		ContentValues values = new ContentValues();
 		values.putNull(COLUMN_ORIGINAL_PAGES);
 		values.putNull(COLUMN_PENDING_PAGES);
 		db.update(TABLE_NAME, values, COLUMN_GID + "=?", new String[]{Long.toString(gid)});
 	}
 
-	synchronized void delete(long gid) {
+	@Override
+	public synchronized void delete(long gid) {
 		db.delete(TABLE_NAME, COLUMN_GID + "=?", new String[]{Long.toString(gid)});
 	}
 

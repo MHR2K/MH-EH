@@ -64,13 +64,16 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class DownloadManager implements SpiderQueen.OnSpiderListener {
 
@@ -280,6 +283,17 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                                 
                                 // 重新写入文件
                                 spiderInfo.write(file.openOutputStream());
+
+                                int[] existingOriginalPages = EhApplication.getSpiderInfoRepository(mContext)
+                                        .getOriginalPages(info.gid);
+                                int[] keepOriginalPages = null;
+                                if (existingOriginalPages != null && existingOriginalPages.length > 0) {
+                                    int truncatedLen = Math.min(Math.max(info.pages, 0), existingOriginalPages.length);
+                                    keepOriginalPages = Arrays.copyOf(existingOriginalPages, truncatedLen);
+                                    spiderInfo.originalPages = keepOriginalPages;
+                                    EhApplication.getSpiderInfoRepository(mContext)
+                                            .saveCompletedPageMapping(spiderInfo, keepOriginalPages);
+                                }
                                 
                                 // 更新 SpiderQueen 内存中的 SpiderInfo，防止被覆盖回旧值
                                 try {
@@ -304,7 +318,7 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
 
                                 // 如果页数减少，删除多余的图片
                                 if (info.pages < oldPages) {
-                                    deleteExcessImages(downloadDir, info.pages);
+                                    deleteExcessImages(downloadDir, info.pages, keepOriginalPages);
                                 }
                             }
                         }
@@ -321,8 +335,9 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
      * 删除文件夹中多余的图片文件
      * @param downloadDir 下载目录
      * @param newPages 新的页数
+     * @param keepOriginalPages 选页下载保留的 0-based 原页码集合，为 null 时按连续页码截断
      */
-    private void deleteExcessImages(UniFile downloadDir, int newPages) {
+    private void deleteExcessImages(UniFile downloadDir, int newPages, @Nullable int[] keepOriginalPages) {
         if (downloadDir == null || !downloadDir.isDirectory()) {
             return;
         }
@@ -332,6 +347,16 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
             UniFile[] files = downloadDir.listFiles();
             if (files == null) {
                 return;
+            }
+
+            Set<Integer> keepOneBased = null;
+            if (keepOriginalPages != null) {
+                keepOneBased = new HashSet<>(keepOriginalPages.length);
+                for (int orig : keepOriginalPages) {
+                    if (orig >= 0) {
+                        keepOneBased.add(orig + 1);
+                    }
+                }
             }
             
             // 支持的图片扩展名
@@ -357,8 +382,11 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                                 String numberPart = filename.substring(0, 8);
                                 int pageNumber = Integer.parseInt(numberPart);
                                 
-                                // 如果页码大于新的页数，删除该文件
-                                if (pageNumber > newPages) {
+                                // 选页映射模式按保留原页码集合判定，普通模式按页码 > newPages 判定
+                                boolean shouldDelete = keepOneBased != null
+                                        ? !keepOneBased.contains(pageNumber)
+                                        : pageNumber > newPages;
+                                if (shouldDelete) {
                                     if (file.delete()) {
                                         Log.i(TAG, "Deleted excess image file: " + filename);
                                     } else {
@@ -514,8 +542,7 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
             int endPage = mPendingEndPages.containsKey(info.gid) ? mPendingEndPages.remove(info.gid) : -1;
             mCurrentEndPage = endPage;
             final int ep = endPage;
-            final int[] sp = selectedPages;
-            new Thread(() -> ensureLocalScaffold(info, sp, ep), "Scaffold-" + info.gid).start();
+            new Thread(() -> ensureLocalScaffold(info, ep), "Scaffold-" + info.gid).start();
             SpiderQueen spider = SpiderQueen.obtainSpiderQueen(mContext, info, SpiderQueen.MODE_DOWNLOAD, selectedPages, endPage);
             mCurrentTask = info;
             mCurrentSpider = spider;
@@ -558,7 +585,7 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
      * Ensure download directory and a minimal .ehviewer file exist even if the remote gallery is gone.
      * This only relies on stored metadata in DownloadInfo and does not touch the network.
      */
-    private void ensureLocalScaffold(@NonNull DownloadInfo info, @Nullable int[] selectedPages, int endPage) {
+    private void ensureLocalScaffold(@NonNull DownloadInfo info, int endPage) {
         // Without gid/token/pages we can't build a valid spider info file.
         if (info.gid <= 0 || info.token == null || info.pages <= 0) {
             return;
@@ -572,11 +599,6 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
             com.hippo.unifile.UniFile dir = spiderDen.getDownloadDir();
             if (dir == null) {
                 return;
-            }
-
-            if (selectedPages != null && selectedPages.length > 0) {
-                EhApplication.getSpiderInfoRepository(mContext)
-                        .savePendingPages(info.gid, info.token, info.pages, selectedPages);
             }
 
             if (dir.findFile(SpiderQueen.SPIDER_INFO_FILENAME) != null) {
@@ -642,6 +664,10 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                 ensureDownload();
             }
         } else {
+            // 全新添加的普通下载（非选页/非局部下载）需清除历史残留的选页映射，防止误续传旧范围
+            if (!mPendingSelectedPages.containsKey(galleryInfo.gid) && !mPendingEndPages.containsKey(galleryInfo.gid)) {
+                EhApplication.getSpiderInfoRepository(mContext).clearPageMappings(galleryInfo.gid);
+            }
             // It is new download info
             info = new DownloadInfo(galleryInfo);
             // Restore user edits from cache if available (survives remove+re-add)
@@ -706,12 +732,25 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
     }
 
     void startDownload(GalleryInfo galleryInfo, @Nullable String label, @Nullable int[] selectedPages, int endPage) {
+        if (mCurrentTask != null && mCurrentTask.gid == galleryInfo.gid) {
+            return;
+        }
+        DownloadInfo existing = mAllInfoMap.get(galleryInfo.gid);
+        if (existing != null && existing.state == DownloadInfo.STATE_WAIT) {
+            return;
+        }
         if (selectedPages != null && selectedPages.length > 0) {
             mPendingSelectedPages.put(galleryInfo.gid, selectedPages);
-            DownloadInfo existing = mAllInfoMap.get(galleryInfo.gid);
+            mPendingEndPages.remove(galleryInfo.gid);
             if (existing != null && galleryInfo.pages > existing.pages) {
                 existing.pages = galleryInfo.pages;
             }
+            int totalPages = galleryInfo.pages > 0 ? galleryInfo.pages : (existing != null ? existing.pages : 0);
+            EhApplication.getSpiderInfoRepository(mContext)
+                    .savePendingPages(galleryInfo.gid, galleryInfo.token, totalPages, selectedPages);
+        } else if (endPage > 0) {
+            mPendingSelectedPages.remove(galleryInfo.gid);
+            EhApplication.getSpiderInfoRepository(mContext).clearPendingPages(galleryInfo.gid);
         }
         if (endPage > 0) {
             mPendingEndPages.put(galleryInfo.gid, endPage);
@@ -1184,6 +1223,8 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
             // Remove from DB
             EhDB.removeDownloadInfo(info.gid);
             EhApplication.getSpiderInfoRepository(mContext).clearPageMappings(info.gid);
+            mPendingEndPages.remove(gid);
+            mPendingSelectedPages.remove(gid);
             FavCountStore.remove(info.gid);
             NewVersionStore.remove(info.gid);
             com.hippo.ehviewer.smb.SmbStorageTracker.INSTANCE.markLocal(info.gid);
@@ -1240,6 +1281,8 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
             // Remove from DB
             EhDB.removeDownloadInfo(info.gid);
             EhApplication.getSpiderInfoRepository(mContext).clearPageMappings(info.gid);
+            mPendingEndPages.remove(gid);
+            mPendingSelectedPages.remove(gid);
             com.hippo.ehviewer.smb.SmbStorageTracker.INSTANCE.markLocal(info.gid);
             // 更新存储位置缓存：删除后状态未知
             StorageDetector.updateCache(info.gid, StorageDetector.StorageLocation.UNKNOWN);
@@ -1332,8 +1375,6 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
         mGalleryRetryMap.remove(gid);
         m509Gids.remove(gid);
         mOriginStateBeforeWaitMap.remove(gid);
-        mPendingEndPages.remove(gid);
-        mPendingSelectedPages.remove(gid);
         // Check current task
         if (mCurrentTask != null && mCurrentTask.gid == gid) {
             // Stop current
@@ -1893,6 +1934,9 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                         info.total = endPage;
                     }
                     boolean autoRetry = false;
+                    SpiderQueen.SelectedPagesCompletionSnapshot completionSnapshot = null;
+                    int originalTotalForCacheCleanup = 0;
+                    boolean clearStaleMappingsOnFullFinish = false;
                     if (info.legacy == 0) {
                         if (spider.hasSelectedPages()) {
                             int count = spider.getSelectedPagesCount();
@@ -1901,16 +1945,16 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                             if (originalTotal <= 0) {
                                 originalTotal = info.pages;
                             }
+                            originalTotalForCacheCleanup = originalTotal;
                             info.pages = count;
                             info.total = count;
                             info.finished = count;
                             mPendingSelectedPages.remove(info.gid);
 
-                            UniFile downloadDir = SpiderDen.getGalleryDownloadDir(info);
-                            // 更新 SpiderInfo（改 pages 为选定页数并重映射 Token，同时持久化映射至 spider_info.db）
-                            spider.postProcessSelectedPagesCompletion(downloadDir);
-                            // 清理旧的网络图片缓存，防止旧页码缓存污染新连续索引
-                            SpiderDen.removeAllCacheForGid(info.gid, originalTotal);
+                            // 仅在内存完成页数裁剪与映射切换，避免阻塞主线程
+                            completionSnapshot = spider.applySelectedPagesCompletionInMemory(mContext);
+                        } else if (endPage <= 0) {
+                            clearStaleMappingsOnFullFinish = true;
                         }
                         mGalleryRetryMap.remove(info.gid);
                         mOriginStateBeforeWaitMap.remove(info.gid);
@@ -1946,7 +1990,7 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                         }
                     }
 
-                    // Release spider AFTER post-processing is complete
+                    // Release spider AFTER in-memory post-processing is complete
                     spider.removeOnSpiderListener(DownloadManager.this);
                     SpiderQueen.releaseSpiderQueen(spider, SpiderQueen.MODE_DOWNLOAD);
                     // Update in DB
@@ -1961,25 +2005,38 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                             l.onUpdate(info, list, mWaitList);
                         }
                     }
-                    // 自动打包为 CBZ（高级设置开启且当前目录未处于 CBZ 模式）
-                    if (info.state == DownloadInfo.STATE_FINISH && Settings.isAutoCbzAfterDownloadEnabled()) {
+
+                    final SpiderQueen.SelectedPagesCompletionSnapshot finalSnapshot = completionSnapshot;
+                    final int finalOriginalTotal = originalTotalForCacheCleanup;
+                    final boolean finalClearMappings = clearStaleMappingsOnFullFinish;
+                    final boolean autoCbzEnabled = info.state == DownloadInfo.STATE_FINISH && Settings.isAutoCbzAfterDownloadEnabled();
+                    if (finalSnapshot != null || finalClearMappings || autoCbzEnabled) {
                         final DownloadInfo finalInfo = info;
                         IoThreadPoolExecutor.getInstance().execute(() -> {
                             try {
-                                com.hippo.unifile.UniFile dir = SpiderDen.getGalleryDownloadDir(finalInfo);
-                                if (dir != null && dir.isDirectory() && !com.hippo.ehviewer.util.CbzUtils.isCbzMode(dir)) {
-                                    boolean ok = com.hippo.ehviewer.util.CbzUtils.createCbzWithComicInfo(
-                                            dir,
-                                            finalInfo,
-                                            finalInfo.total > 0 ? finalInfo.total : finalInfo.pages,
-                                            finalInfo.simpleTags,
-                                            true
-                                    );
-                                    GalleryLogManager.getInstance(mContext).logArchiveCbz(finalInfo.gid, finalInfo.title, ok, ok ? "下载后自动打包" : "自动打包失败");
-                                    if (!ok) {
-                                        new Handler(Looper.getMainLooper()).post(() -> {
-                                            android.widget.Toast.makeText(mContext, mContext.getString(R.string.auto_cbz_failed), android.widget.Toast.LENGTH_SHORT).show();
-                                        });
+                                if (finalSnapshot != null) {
+                                    SpiderQueen.persistSelectedPagesCompletion(mContext, finalInfo, finalSnapshot, true);
+                                    SpiderDen.removeAllCacheForGid(finalInfo.gid, finalOriginalTotal);
+                                } else if (finalClearMappings) {
+                                    EhApplication.getSpiderInfoRepository(mContext).clearPageMappings(finalInfo.gid);
+                                }
+
+                                if (autoCbzEnabled) {
+                                    com.hippo.unifile.UniFile dir = SpiderDen.getGalleryDownloadDir(finalInfo);
+                                    if (dir != null && dir.isDirectory() && !com.hippo.ehviewer.util.CbzUtils.isCbzMode(dir)) {
+                                        boolean ok = com.hippo.ehviewer.util.CbzUtils.createCbzWithComicInfo(
+                                                dir,
+                                                finalInfo,
+                                                finalInfo.total > 0 ? finalInfo.total : finalInfo.pages,
+                                                finalInfo.simpleTags,
+                                                true
+                                        );
+                                        GalleryLogManager.getInstance(mContext).logArchiveCbz(finalInfo.gid, finalInfo.title, ok, ok ? "下载后自动打包" : "自动打包失败");
+                                        if (!ok) {
+                                            new Handler(Looper.getMainLooper()).post(() -> {
+                                                android.widget.Toast.makeText(mContext, mContext.getString(R.string.auto_cbz_failed), android.widget.Toast.LENGTH_SHORT).show();
+                                            });
+                                        }
                                     }
                                 }
                             } catch (Throwable ignore) {}

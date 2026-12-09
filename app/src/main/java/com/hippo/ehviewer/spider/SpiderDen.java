@@ -749,14 +749,27 @@ public final class SpiderDen {
      * 只遍历内存中的 CD（仅字符串比较，不解压），匹配策略与 {@link #findMatchingEntryInZip} 一致。
      */
     @Nullable
-    private static ZipEntry findCbzEntry(java.util.zip.ZipFile zf, int index, String[] exts) {
-        String exactExpect = generateImageFilename(index, "").toLowerCase(Locale.US); // "00000001"
-        String zeroStripped = String.valueOf(index + 1);                              // "1"
-        String oneIndexed = String.valueOf(index + 2);                                // "2" (1-indexed)
+    static ZipEntry findCbzEntry(java.util.zip.ZipFile zf, int index, int targetIndex, String[] exts) {
+        ZipEntry entry = findCbzEntryForIndex(zf, targetIndex, exts, index == 0 && targetIndex == 0);
+        if (entry != null) {
+            return entry;
+        }
+        if (targetIndex != index) {
+            return findCbzEntryForIndex(zf, index, exts, false);
+        }
+        return null;
+    }
 
-        // 快路径：本应用打包的 CBZ 条目名为 generateImageFilename(index, ext)，直接按名 O(1) 命中
+    @Nullable
+    private static ZipEntry findCbzEntryForIndex(java.util.zip.ZipFile zf, int targetIdx, String[] exts,
+                                                 boolean allowFirstImageFallback) {
+        String exactExpect = generateImageFilename(targetIdx, "").toLowerCase(Locale.US); // "00000001"
+        String zeroStripped = String.valueOf(targetIdx + 1);                              // "1"
+        String oneIndexed = String.valueOf(targetIdx + 2);                                // "2" (1-indexed)
+
+        // 快路径：本应用打包的 CBZ 条目名为 generateImageFilename(targetIdx, ext)，直接按名 O(1) 命中
         for (String ext : exts) {
-            ZipEntry e = zf.getEntry(generateImageFilename(index, ext));
+            ZipEntry e = zf.getEntry(generateImageFilename(targetIdx, ext));
             if (e != null && !e.isDirectory()) return e;
         }
 
@@ -787,10 +800,10 @@ public final class SpiderDen {
             if (nameLower.equals(exactExpect)) return entry;
             if (nameLower.replaceFirst("^0+", "").equals(zeroStripped)) return entry;
             if (nameLower.equals(oneIndexed)) return entry;
-            if (nameLower.matches("^0+" + (index + 1) + "$")) return entry;
+            if (nameLower.matches("^0+" + (targetIdx + 1) + "$")) return entry;
         }
-        // 兜底：返回第一个图片条目
-        return firstImage;
+        // 仅首页非映射场景兜底返回第一个图片条目，避免缺页时误展示封面
+        return allowFirstImageFallback ? firstImage : null;
     }
 
     /**
@@ -800,12 +813,14 @@ public final class SpiderDen {
     private static final class CbzZipFileInputStreamPipe implements InputStreamPipe {
         private final java.util.zip.ZipFile mZipFile;
         private final int mIndex;
+        private final int mTargetIndex;
         private final String[] mExts;
         private java.io.InputStream mIs;
 
-        CbzZipFileInputStreamPipe(java.util.zip.ZipFile zipFile, int index, String[] exts) {
+        CbzZipFileInputStreamPipe(java.util.zip.ZipFile zipFile, int index, int targetIndex, String[] exts) {
             mZipFile = zipFile;
             mIndex = index;
+            mTargetIndex = targetIndex;
             mExts = exts;
         }
 
@@ -820,9 +835,9 @@ public final class SpiderDen {
         @Override
         public java.io.InputStream open() throws IOException {
             if (mIs != null) return mIs;
-            ZipEntry entry = findCbzEntry(mZipFile, mIndex, mExts);
+            ZipEntry entry = findCbzEntry(mZipFile, mIndex, mTargetIndex, mExts);
             if (entry == null) {
-                throw new IOException("Entry not found in CBZ for index=" + mIndex);
+                throw new IOException("Entry not found in CBZ for index=" + mIndex + ", targetIndex=" + mTargetIndex);
             }
             mIs = mZipFile.getInputStream(entry);
             return mIs;
@@ -841,7 +856,7 @@ public final class SpiderDen {
         // 快路径：ZipFile 中央目录随机访问（O(1) 定位条目，避免 ZipInputStream 顺序扫描）
         final java.util.zip.ZipFile zf = getCbzZipFile(cbz);
         if (zf != null) {
-            return new CbzZipFileInputStreamPipe(zf, targetIndex, exts);
+            return new CbzZipFileInputStreamPipe(zf, index, targetIndex, exts);
         }
         // 回退：ZipInputStream 顺序扫描（非本地文件时）
         final UniFile cbzFinal = cbz;
@@ -1235,11 +1250,11 @@ public final class SpiderDen {
                         mZis = new ZipInputStream(mBase);
                         
                         // 使用模糊匹配查找条目
-                        String matchedEntry = findMatchingEntryInZip(mZis, index, exts);
+                        String matchedEntry = findMatchingEntryInZip(mZis, targetIndex, exts);
                         
                         if (matchedEntry != null) {
                             if (BuildConfig.DEBUG) {
-                                android.util.Log.d("SpiderDen", "SMB directory CBZ fuzzy match hit: gid=" + mGid + ", index=" + (index+1) + ", name=" + matchedEntry);
+                                android.util.Log.d("SpiderDen", "SMB directory CBZ fuzzy match hit: gid=" + mGid + ", index=" + (targetIndex+1) + ", name=" + matchedEntry);
                             }
                             // 重置流以从头读取
                             close();
@@ -1258,11 +1273,11 @@ public final class SpiderDen {
                         }
                         
                         if (BuildConfig.DEBUG) {
-                            android.util.Log.d("SpiderDen", "SMB directory CBZ fuzzy match miss: gid=" + mGid + ", index=" + (index+1) + ", cbz=" + relCbz);
+                            android.util.Log.d("SpiderDen", "SMB directory CBZ fuzzy match miss: gid=" + mGid + ", index=" + (targetIndex+1) + ", cbz=" + relCbz);
                         }
                         // 未找到目标 entry
                         close();
-                        throw new IOException("Entry not found in remote CBZ for index=" + index);
+                        throw new IOException("Entry not found in remote CBZ for index=" + targetIndex);
                     }
                     @Override public void close() {
                         com.hippo.lib.yorozuya.IOUtils.closeQuietly(mZis);
@@ -1273,7 +1288,7 @@ public final class SpiderDen {
             }
 
             if (BuildConfig.DEBUG) {
-                android.util.Log.d("SpiderDen", "SMB directory scan: no match for index=" + (index + 1) + ", base=" + normBase + ", gid=" + mGid);
+                android.util.Log.d("SpiderDen", "SMB directory scan: no match for index=" + (targetIndex + 1) + ", base=" + normBase + ", gid=" + mGid);
             }
         } catch (Throwable e) {
             if (BuildConfig.DEBUG) {
@@ -1282,7 +1297,7 @@ public final class SpiderDen {
             mLastSmbError = "SMB: " + smbFullPath + " — " + getShortError(e);
         }
         if (mLastSmbError == null) {
-            mLastSmbError = "SMB: " + smbFullPath + " — 找不到第 " + (index + 1) + " 页";
+            mLastSmbError = "SMB: " + smbFullPath + " — 找不到第 " + (targetIndex + 1) + " 页";
         }
         return null;
     }

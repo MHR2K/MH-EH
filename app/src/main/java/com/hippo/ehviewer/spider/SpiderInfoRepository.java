@@ -1,10 +1,10 @@
 package com.hippo.ehviewer.spider;
 
 import android.content.Context;
-import android.util.LruCache;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.collection.LruCache;
 
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.smb.SmbFileHelper;
@@ -30,13 +30,17 @@ public class SpiderInfoRepository {
     private static final String SOURCE_LOCAL = "LOCAL";
     private static final String SOURCE_SMB = "SMB";
 
-    private final SpiderInfoDatabase database;
+    private final SpiderInfoStore database;
     private final LruCache<Long, SpiderInfo> memoryCache = new LruCache<>(200);
     private final ExecutorService smbExecutor = Executors.newFixedThreadPool(2);
     private final ConcurrentHashMap<Long, Future<SpiderInfo>> smbFutures = new ConcurrentHashMap<>();
 
     public SpiderInfoRepository(@NonNull Context context) {
-        this.database = new SpiderInfoDatabase(context.getApplicationContext());
+        this(new SpiderInfoDatabase(context.getApplicationContext()));
+    }
+
+    SpiderInfoRepository(@NonNull SpiderInfoStore database) {
+        this.database = database;
     }
 
     /**
@@ -52,12 +56,10 @@ public class SpiderInfoRepository {
 
         // Layer 2: database
         SpiderInfo dbInfo = database.get(gid);
-        if (dbInfo != null) {
+        if (dbInfo != null && dbInfo.pages > 0) {
             memoryCache.put(gid, dbInfo);
-            return dbInfo;
         }
-
-        return null;
+        return dbInfo;
     }
 
     /**
@@ -75,7 +77,7 @@ public class SpiderInfoRepository {
     public SpiderInfo get(@NonNull GalleryInfo info, boolean allowSmb) {
         // Layer 1: memory cache
         SpiderInfo cached = memoryCache.get(info.gid);
-        if (cached != null) {
+        if (cached != null && cached.pages > 0) {
             return cached;
         }
 
@@ -159,9 +161,22 @@ public class SpiderInfoRepository {
         SpiderInfo cached = memoryCache.get(gid);
         if (cached != null) {
             cached.pendingPages = pendingPages;
-            cached.originalPages = null;
         }
         database.savePendingPages(gid, token, pages, pendingPages);
+    }
+
+    public void clearPendingPages(long gid) {
+        SpiderInfo cached = memoryCache.get(gid);
+        if (cached != null) {
+            cached.pendingPages = null;
+        }
+        database.clearPendingPages(gid);
+    }
+
+    public void saveCompletedPageMappingInMemoryOnly(@NonNull SpiderInfo info, @NonNull int[] originalPages) {
+        info.originalPages = originalPages;
+        info.pendingPages = null;
+        memoryCache.put(info.gid, info);
     }
 
     public void saveCompletedPageMapping(@NonNull SpiderInfo info, @NonNull int[] originalPages) {
