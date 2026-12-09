@@ -55,6 +55,7 @@ import com.hippo.ehviewer.ui.scene.gallery.detail.GalleryDetailScene
 import com.hippo.ehviewer.ui.scene.gallery.list.EnterGalleryDetailTransaction
 import com.hippo.ehviewer.util.CbzUtils
 import com.hippo.ehviewer.util.CrashlyticsUtils
+import com.hippo.ehviewer.util.DirectoryOpener
 import com.hippo.lib.yorozuya.AssertUtils
 import com.hippo.lib.yorozuya.FileUtils
 import com.hippo.lib.yorozuya.ViewUtils
@@ -993,6 +994,10 @@ class DownloadAdapter(
                 editTitleJpn.text.toString(), editUploader.text.toString(),
                 ratingValue, editPosted.text.toString(),
                 editPages.text.toString(), newGidText)
+        }
+
+        builder.setNeutralButton(R.string.open_comic_directory) { _, _ ->
+            DirectoryOpener.openGalleryDirectory(context, info)
         }
 
         builder.setNegativeButton(android.R.string.cancel, null)

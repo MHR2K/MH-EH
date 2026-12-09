@@ -10,4 +10,6 @@
           android:title="@string/download_reset_reading_progress" />
     <item android:id="@+id/menu_refresh_fav_count"
           android:title="@string/download_refresh_fav_count" />
+    <item android:id="@+id/menu_open_directory"
+          android:title="@string/open_comic_directory" />
 </menu>

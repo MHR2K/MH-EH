@@ -1744,4 +1744,15 @@ public class Settings {
     public static void putBackupRetentionDays(int days) {
         putInt(KEY_BACKUP_RETENTION_DAYS, days);
     }
+
+    private static final String KEY_LAST_DIRECTORY_OPENER = "last_directory_opener";
+
+    @Nullable
+    public static String getLastDirectoryOpener() {
+        return getString(KEY_LAST_DIRECTORY_OPENER, null);
+    }
+
+    public static void putLastDirectoryOpener(@Nullable String component) {
+        putString(KEY_LAST_DIRECTORY_OPENER, component);
+    }
 }

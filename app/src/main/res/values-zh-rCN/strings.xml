@@ -1332,5 +1332,15 @@
     <string name="download_partial_dialog_message">下载「%2$s」的第 1-%1$d 页？</string>
     <string name="download_partial_started">已开始下载（第 1-%1$d 页）</string>
     <string name="page_original_prefix">原第 %1$d 页</string>
+    <string name="open_comic_directory">打开漫画目录</string>
+    <string name="open_directory_choose_app">选择文件管理器</string>
+    <string name="open_directory_copy_path">复制路径</string>
+    <string name="open_directory_path_copied">已复制路径：%s</string>
+    <string name="open_directory_not_found">未找到本地漫画目录</string>
+    <string name="open_directory_smb_only">本地漫画目录不存在（该漫画仅保存在 SMB 中）</string>
+    <string name="open_directory_no_app">未找到可用的外部文件管理器。\n目录路径：%s</string>
+    <string name="open_directory_failed">无法使用 %s 打开该目录</string>
+    <string name="open_directory_last_used">上次使用</string>
+    <string name="open_directory_opened_with_copied">已打开 %1$s，目录路径已复制：%2$s</string>
 
 </resources>

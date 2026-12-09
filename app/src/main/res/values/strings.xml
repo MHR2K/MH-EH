@@ -1478,4 +1478,14 @@
     <string name="download_partial_dialog_message">Download pages 1-%1$d of "%2$s"?</string>
     <string name="download_partial_started">Download started (pages 1-%1$d)</string>
     <string name="page_original_prefix">Orig p.%1$d</string>
+    <string name="open_comic_directory">Open Comic Directory</string>
+    <string name="open_directory_choose_app">Choose File Manager</string>
+    <string name="open_directory_copy_path">Copy Path</string>
+    <string name="open_directory_path_copied">Path copied: %s</string>
+    <string name="open_directory_not_found">Local comic directory not found</string>
+    <string name="open_directory_smb_only">Local directory not found (stored on SMB only)</string>
+    <string name="open_directory_no_app">No compatible file manager found.\nPath: %s</string>
+    <string name="open_directory_failed">Failed to open directory with %s</string>
+    <string name="open_directory_last_used">Last used</string>
+    <string name="open_directory_opened_with_copied">Opened %1$s, path copied: %2$s</string>
 </resources>

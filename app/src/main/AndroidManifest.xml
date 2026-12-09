@@ -20,6 +20,57 @@
     <uses-permission android:name="android.permission.ACCESS_DOWNLOAD_MANAGER" /> <!-- 自动安装apk -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Android 11+ 包可见性：发现外部文件管理器以打开漫画目录 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="vnd.android.document/directory" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="resource/folder" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="inode/directory" />
+        </intent>
+        <intent>
+            <action android:name="org.openintents.action.PICK_DIRECTORY" />
+        </intent>
+        <package android:name="com.android.fileexplorer" />
+        <package android:name="com.mi.android.globalFileexplorer" />
+        <package android:name="com.android.documentsui" />
+        <package android:name="com.google.android.documentsui" />
+        <package android:name="com.google.android.apps.nbu.files" />
+        <package android:name="bin.mt.plus" />
+        <package android:name="bin.mt.plus.canary" />
+        <package android:name="com.wn.app.np" />
+        <package android:name="ru.zdevs.zarchiver" />
+        <package android:name="ru.zdevs.zarchiver.pro" />
+        <package android:name="com.estrongs.android.pop" />
+        <package android:name="com.estrongs.android.pop.pro" />
+        <package android:name="me.zhanghai.android.files" />
+        <package android:name="pl.solidexplorer2" />
+        <package android:name="com.mixplorer" />
+        <package android:name="com.mixplorer.silver" />
+        <package android:name="com.mixplorer.beta" />
+        <package android:name="nextapp.fx" />
+        <package android:name="com.cxinventor.file.explorer" />
+        <package android:name="com.ghisler.android.TotalCommander" />
+        <package android:name="com.speedsoftware.rootexplorer" />
+        <package android:name="com.speedsoftware.explorer" />
+        <package android:name="com.folderv.file" />
+        <package android:name="com.lonelycatgames.Xplore" />
+        <package android:name="com.amaze.filemanager" />
+        <package android:name="com.alphainv.filemanager" />
+        <package android:name="com.rs.explorer.filemanager" />
+        <package android:name="com.mobisystems.fileman" />
+        <package android:name="com.sec.android.app.myfiles" />
+        <package android:name="com.coloros.filemanager" />
+        <package android:name="com.oneplus.filemanager" />
+        <package android:name="com.huawei.hidisk" />
+    </queries>
+
     <uses-feature
         android:glEsVersion="0x00020000"
         android:required="true" /> <!-- 鼠标适配 -->

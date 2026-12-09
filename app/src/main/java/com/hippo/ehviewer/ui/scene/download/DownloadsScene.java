@@ -114,6 +114,7 @@ import com.hippo.ehviewer.ui.scene.download.part.MyPageChangeListener;
 import com.hippo.ehviewer.ui.scene.download.part.StorageDetector;
 import com.hippo.ehviewer.ui.scene.download.part.StorageDetector.StorageLocation;
 import com.hippo.ehviewer.util.CrashlyticsUtils;
+import com.hippo.ehviewer.util.DirectoryOpener;
 import com.hippo.ehviewer.util.FavCountStore;
 import com.hippo.ehviewer.widget.MyEasyRecyclerView;
 import com.hippo.ehviewer.widget.SearchBar;
@@ -1868,6 +1869,9 @@ public class DownloadsScene extends ToolbarScene
                 return true;
             } else if (itemId == R.id.menu_refresh_fav_count) {
                 mBatchActions.showRefreshFavCountDialog(Collections.singletonList(info));
+                return true;
+            } else if (itemId == R.id.menu_open_directory) {
+                DirectoryOpener.openGalleryDirectory(context, info);
                 return true;
             }
             return false;

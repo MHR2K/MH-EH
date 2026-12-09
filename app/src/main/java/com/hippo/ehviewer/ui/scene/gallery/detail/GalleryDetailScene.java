@@ -144,6 +144,7 @@ import com.hippo.widget.SimpleGridAutoSpanLayout;
 import com.hippo.ehviewer.spider.SpiderDen;
 import com.hippo.ehviewer.spider.SpiderInfo;
 import com.hippo.ehviewer.util.CbzUtils;
+import com.hippo.ehviewer.util.DirectoryOpener;
 import okhttp3.OkHttpClient;
 import com.hippo.unifile.UniFile;
 
@@ -1642,6 +1643,9 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
                 case R.id.action_goto_download:
                     gotoDownloadList();
                     break;
+                case R.id.action_open_directory:
+                    onOpenDirectory();
+                    break;
                 case R.id.action_move_to_position:
                     onMoveToPosition();
                     break;
@@ -2158,6 +2162,18 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
             updateDownloadState();
             updateDownloadLabelBadge();
         });
+    }
+
+    private void onOpenDirectory() {
+        Context context = getEHContext();
+        GalleryInfo info = getDownloadInfo();
+        if (info == null) {
+            info = getGalleryInfo();
+        }
+        if (context == null || info == null) {
+            return;
+        }
+        DirectoryOpener.openGalleryDirectory(context, info);
     }
 
     private void onSmbMigration() {

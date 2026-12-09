@@ -31,6 +31,10 @@
         android:title="@string/goto_download_list"/>
 
     <item
+        android:id="@+id/action_open_directory"
+        android:title="@string/open_comic_directory"/>
+
+    <item
         android:id="@+id/action_move_to_position"
         android:title="@string/menu_move_to_position"/>
 
