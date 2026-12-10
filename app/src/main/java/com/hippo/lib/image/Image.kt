@@ -42,10 +42,6 @@ class Image private constructor(
     init {
         mObtainedDrawable = null
         source?.let {
-            var simpleSize: Int? = null
-            if (source.available() > 10485760) {
-                simpleSize = source.available() / 10485760 + 1
-            }
             // FileInputStream 使用 FileChannel.map 做内存映射解码，性能更优
             // 其他 InputStream（如 SMB 流）读入 ByteArray 后解码，无需磁盘临时文件
             val isFile = source is FileInputStream
@@ -57,6 +53,27 @@ class Image private constructor(
                     buffer.write(chunk, 0, len)
                 }
                 buffer.toByteArray()
+            }
+            var simpleSize: Int? = null
+            val safeScreenHeight = screenHeight.coerceAtLeast(1)
+            if (isFile) {
+                val fileSource = source as FileInputStream
+                if (fileSource.available() > 10485760) {
+                    // 先看宽高。雪碧图又宽又矮，按文件大小抽样会让 CSS 位移和像素对不齐。
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    val mark = fileSource.channel.position()
+                    BitmapFactory.decodeStream(fileSource, null, bounds)
+                    fileSource.channel.position(mark)
+                    if (bounds.outHeight > safeScreenHeight) {
+                        simpleSize = fileSource.available() / 10485760 + 1
+                    }
+                }
+            } else if (streamBytes!!.size > 10485760) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(streamBytes, 0, streamBytes.size, bounds)
+                if (bounds.outHeight > safeScreenHeight) {
+                    simpleSize = streamBytes.size / 10485760 + 1
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val src = if (isFile) {
@@ -76,20 +93,26 @@ class Image private constructor(
                                 if (hardware) ALLOCATOR_DEFAULT else ALLOCATOR_SOFTWARE
                             // Sadly we must use software memory since we need copy it to tile buffer, fuck glgallery
                             // Idk it will cause how much performance regression
+                            val safeScreenWidth = screenWidth.coerceAtLeast(1)
+                            val safeScreenHeight = screenHeight.coerceAtLeast(1)
 
                             // 计算宽高比
                             val aspectRatio = info.size.height.toFloat() / info.size.width
 
                             // 基础采样大小：取宽高比的较小值
                             val baseSampleSize = min(
-                                info.size.width / screenWidth,
-                                info.size.height / screenHeight
+                                info.size.width / safeScreenWidth,
+                                info.size.height / safeScreenHeight
                             ).coerceAtLeast(1)
 
                             // 根据屏幕密度动态调整采样
                             // 密度越高(sampleSize越小)，需要的像素越多
                             // densityDpi: mdpi=160, hdpi=240, xhdpi=320, xxhdpi=480, xxxhdpi=640
                             val densityScale = screenDensity / 160f
+
+                            // 矮图保持 1:1，位移才能按 CSS 像素裁切。只有高于屏幕的大图才按文件大小抽样。
+                            val fileSample =
+                                if (info.size.height > safeScreenHeight) (simpleSize ?: 1) else 1
 
                             // 对于超长图，根据密度动态调整采样
                             // 高密度屏幕使用较低采样以保持清晰度
@@ -98,11 +121,11 @@ class Image private constructor(
                                     // 超长图：根据密度反向调整
                                     // 密度越高，采样越低（保留更多像素）
                                     val adjustedBase = (baseSampleSize / densityScale).coerceAtLeast(1f)
-                                    max(adjustedBase.toInt(), simpleSize ?: 1)
+                                    max(adjustedBase.toInt(), fileSample)
                                 }
                                 else -> {
                                     // 普通图片：使用标准采样
-                                    max(baseSampleSize, simpleSize ?: 1)
+                                    max(baseSampleSize, fileSample)
                                 }
                             }
 
