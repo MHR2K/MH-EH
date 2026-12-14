@@ -161,8 +161,12 @@ class ImageView extends GLView implements ImageTexture.Callback {
         if (mImageTexture != null) {
             getValidRect(mValidRect);
             if (!mValidRect.isEmpty()) {
+                if (!mScaleOffsetDirty) {
+                    applyPositionInRoot();
+                }
                 mImageTexture.start();
             } else {
+                mImageTexture.setVisibleRange(-1f, -1f, false);
                 mImageTexture.stop();
             }
         }
@@ -214,6 +218,7 @@ class ImageView extends GLView implements ImageTexture.Callback {
             getValidRect(mValidRect);
             if (!mValidRect.isEmpty()) {
                 startAnimation(mAlphaAnimation, true);
+                mImageTexture.setVisibleRange(0f, Math.min(mTextureHeight, Math.max(1, getHeight())), true);
                 mImageTexture.start();
             }
         } else {
@@ -568,10 +573,12 @@ class ImageView extends GLView implements ImageTexture.Callback {
                     MathUtils.delerp(dst.top, dst.bottom, dstActual.top));
             srcActual.bottom = MathUtils.lerp(0, height,
                     MathUtils.delerp(dst.top, dst.bottom, dstActual.bottom));
+            mImageTexture.setVisibleRange(srcActual.top, srcActual.bottom, true);
         } else {
             // Can't be seen, set src and dst empty
             srcActual.setEmpty();
             dstActual.setEmpty();
+            mImageTexture.setVisibleRange(-1f, -1f, false);
         }
 
         mPositionInRootDirty = false;

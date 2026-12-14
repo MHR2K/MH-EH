@@ -8,6 +8,7 @@ import com.hippo.unifile.UniFile;
 
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.IOException;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -97,7 +99,12 @@ public final class CbzUtils {
         if (tmpFile == null) return false;
 
         boolean success = false;
-        byte[] buffer = new byte[8192];
+        byte[] buffer = new byte[65536];
+        // 复用缓冲区：单张图片 ≤ 32 MiB 时一趟读取并计算 CRC32，使用 STORED（无压缩）写入，
+        // 避免对已压缩的 JPG/WebP/PNG 重复做 DEFLATE 压缩，同时大幅加快阅读时的读取速度。
+        final int maxStoredStagingBytes = 32 * 1024 * 1024;
+        ByteArrayOutputStream staging = new ByteArrayOutputStream(256 * 1024);
+        CRC32 crc = new CRC32();
         try (OutputStream os = tmpFile.openOutputStream(); ZipOutputStream zos = new ZipOutputStream(os)) {
             // 写入图片
             for (UniFile img : images) {
@@ -105,18 +112,47 @@ public final class CbzUtils {
                 if (name == null) {
                     continue; // 跳过异常文件名
                 }
-                ZipEntry entry = new ZipEntry(name);
-                zos.putNextEntry(entry);
                 try (InputStream is = img.openInputStream()) {
+                    staging.reset();
+                    crc.reset();
+                    long total = 0;
+                    boolean overflow = false;
                     int read;
                     while ((read = is.read(buffer)) >= 0) {
-                        zos.write(buffer, 0, read);
+                        if (read == 0) continue;
+                        total += read;
+                        if (total <= maxStoredStagingBytes) {
+                            staging.write(buffer, 0, read);
+                            crc.update(buffer, 0, read);
+                        } else {
+                            overflow = true;
+                            // 超大单图回退到流式 DEFLATED，避免占用过多内存
+                            ZipEntry entry = new ZipEntry(name);
+                            entry.setMethod(ZipEntry.DEFLATED);
+                            zos.putNextEntry(entry);
+                            staging.writeTo(zos);
+                            staging.reset();
+                            zos.write(buffer, 0, read);
+                            while ((read = is.read(buffer)) >= 0) {
+                                if (read > 0) zos.write(buffer, 0, read);
+                            }
+                            break;
+                        }
+                    }
+                    if (!overflow) {
+                        ZipEntry entry = new ZipEntry(name);
+                        entry.setMethod(ZipEntry.STORED);
+                        entry.setSize(total);
+                        entry.setCompressedSize(total);
+                        entry.setCrc(crc.getValue());
+                        zos.putNextEntry(entry);
+                        staging.writeTo(zos);
                     }
                 } catch (IOException ioe) {
                     Log.e("CbzUtils", "Image write failed: " + name, ioe);
                     return false; // 直接失败，下面 finally 会删临时文件
                 } finally {
-                    zos.closeEntry();
+                    try { zos.closeEntry(); } catch (IOException ignore) { }
                 }
             }
             // 写入 ComicInfo.xml

@@ -344,10 +344,16 @@ public class ImageWrapper {
 //    }
 
     /**
-     * @see Image#texImage(boolean, int, int, int, int)
+     * @see Image#texImage(boolean, int, int, int, int, int, int)
      */
-    public void texImage(boolean init, int offsetX, int offsetY, int width, int height) {
-        mImage.texImage(init, offsetX + mCut.left, offsetY + mCut.top, width, height);
+    public boolean texImage(boolean init, int offsetX, int offsetY, int width, int height) {
+        return mImage.texImage(init, offsetX + mCut.left, offsetY + mCut.top, width, height);
+    }
+
+    public boolean texImage(boolean init, int offsetX, int offsetY,
+                            int copyWidth, int copyHeight, int texWidth, int texHeight) {
+        return mImage.texImage(init, offsetX + mCut.left, offsetY + mCut.top,
+                copyWidth, copyHeight, texWidth, texHeight);
     }
 
     /**
@@ -369,6 +375,22 @@ public class ImageWrapper {
      */
     public boolean isOpaque() {
         return mImage.isOpaque();
+    }
+
+    public int getCacheByteCount() {
+        return mImage.getCacheByteCount();
+    }
+
+    public boolean isRegionReady(int offsetY, int height) {
+        return mImage.isRegionReady(offsetY + mCut.top, height);
+    }
+
+    public void prepareRegionAsync(int offsetY, int height, Runnable onReady) {
+        mImage.prepareRegionAsync(offsetY + mCut.top, height, onReady);
+    }
+
+    public void prefetchVisibleRange(int topY, int bottomY) {
+        mImage.prefetchVisibleRange(topY + mCut.top, bottomY + mCut.top);
     }
 
     /**

@@ -84,8 +84,10 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
@@ -129,7 +131,7 @@ public final class SpiderQueen implements Runnable {
     public static final int STATE_DOWNLOADING = 1;
     public static final int STATE_FINISHED = 2;
     public static final int STATE_FAILED = 3;
-    public static final int DECODE_THREAD_NUM = 2;
+    public static final int DECODE_THREAD_NUM = 3;
     public static final String SPIDER_INFO_FILENAME = ".ehviewer";
 
     public static final String SPIDER_INFO_BACKUP_DIR = "backupDir";
@@ -157,14 +159,14 @@ public final class SpiderQueen implements Runnable {
     private final Object mQueenLock = new Object();
     private final Thread[] mDecodeThreadArray = new Thread[DECODE_THREAD_NUM];
     private final int[] mDecodeIndexArray = new int[DECODE_THREAD_NUM];
-    private final Queue<Integer> mDecodeRequestQueue = new LinkedList<>();
+    private final Deque<Integer> mDecodeRequestQueue = new ArrayDeque<>();
     private final Object mWorkerLock = new Object();
     private final Object mPTokenLock = new Object();
     private final AtomicReference<SpiderInfo> mSpiderInfo = new AtomicReference<>();
     private final Queue<Integer> mRequestPTokenQueue = new ConcurrentLinkedQueue<>();
     private final Object mPageStateLock = new Object();
     // Store request page. The index may be invalid
-    private final Queue<Integer> mRequestPageQueue = new LinkedList<>();
+    private final Deque<Integer> mRequestPageQueue = new ArrayDeque<>();
     // Store preload page. The index may be invalid
     private final Queue<Integer> mRequestPageQueue2 = new LinkedList<>();
     // Store force request page. The index may be invalid
@@ -1029,7 +1031,9 @@ public final class SpiderQueen implements Runnable {
                 if (force) {
                     mForceRequestPageQueue.add(index);
                 } else {
-                    mRequestPageQueue.add(index);
+                    // LIFO：最近可见页插队到队首，优先于历史滚动请求
+                    mRequestPageQueue.remove(index);
+                    mRequestPageQueue.addFirst(index);
                 }
             }
 
@@ -1069,8 +1073,10 @@ public final class SpiderQueen implements Runnable {
                 break;
             case STATE_FINISHED:
                 synchronized (mDecodeRequestQueue) {
-                    if (!contain(mDecodeIndexArray, index) && !mDecodeRequestQueue.contains(index)) {
-                        mDecodeRequestQueue.add(index);
+                    if (!contain(mDecodeIndexArray, index)) {
+                        // LIFO：优先解码当前最新请求页，不被旧队列阻塞
+                        mDecodeRequestQueue.remove(index);
+                        mDecodeRequestQueue.addFirst(index);
                         mDecodeRequestQueue.notify();
                     }
                 }
@@ -2445,7 +2451,7 @@ public final class SpiderQueen implements Runnable {
                     index = mForceRequestPageQueue.remove();
                     force = true;
                 } else if (!mRequestPageQueue.isEmpty()) {
-                    index = mRequestPageQueue.remove();
+                    index = mRequestPageQueue.removeFirst();
                 } else if (!mRequestPageQueue2.isEmpty()) {
                     index = mRequestPageQueue2.remove();
                 } else if (mSelectedPages != null) {
@@ -2681,7 +2687,7 @@ public final class SpiderQueen implements Runnable {
                         }
                         continue;
                     }
-                    index = mDecodeRequestQueue.remove();
+                    index = mDecodeRequestQueue.removeFirst();
                     mDecodeIndexArray[mThreadIndex] = index;
                 }
 

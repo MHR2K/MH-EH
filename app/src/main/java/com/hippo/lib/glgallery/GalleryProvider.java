@@ -253,12 +253,7 @@ public abstract class GalleryProvider {
 
         @Override
         protected int sizeOf(Integer key, ImageWrapper value) {
-            int size = value.getWidth() * value.getHeight() * 4;
-//            if (value.getFormat() == Image1.FORMAT_GIF || value.getFormat() == Image1.FORMAT_WEBP) {
-//                size *= 5;
-//            }
-//            return size;
-            return value.getWidth() * value.getHeight() * 4;
+            return value.getCacheByteCount();
         }
 
         @Override

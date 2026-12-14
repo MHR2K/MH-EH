@@ -698,16 +698,20 @@ public class ImageTexture implements Texture, Animatable {
 
     private static final int TILE_SMALL = 0;
     private static final int TILE_LARGE = 1;
-    private static final int SMALL_CONTENT_SIZE = 254;
-    private static final int SMALL_BORDER_SIZE = 1;
-    private static final int SMALL_TILE_SIZE = SMALL_CONTENT_SIZE + 2 * SMALL_BORDER_SIZE;
-    private static final int LARGE_CONTENT_SIZE = SMALL_CONTENT_SIZE * 2;
-    private static final int LARGE_BORDER_SIZE = SMALL_BORDER_SIZE * 2;
-    private static final int LARGE_TILE_SIZE = LARGE_CONTENT_SIZE + 2 * LARGE_BORDER_SIZE;
+    static final int SMALL_CONTENT_SIZE = 254;
+    static final int SMALL_BORDER_SIZE = 1;
+    static final int SMALL_TILE_SIZE = SMALL_CONTENT_SIZE + 2 * SMALL_BORDER_SIZE; // 256
+    static final int LARGE_CONTENT_SIZE = SMALL_CONTENT_SIZE * 2; // 508
+    static final int LARGE_BORDER_SIZE = SMALL_BORDER_SIZE * 2; // 2
+    static final int LARGE_TILE_SIZE = LARGE_CONTENT_SIZE + 2 * LARGE_BORDER_SIZE; // 512
     private static final int INIT_CAPACITY = 8;
     // We are targeting at 60fps, so we have 16ms for each frame.
-    // In this 16ms, we use about 4~8 ms to upload tiles.
-    private static final long UPLOAD_TILE_LIMIT = 4; // ms
+    // In this 16ms, we use about 6ms to upload visible + lookahead tiles.
+    private static final long UPLOAD_TILE_LIMIT = 6; // ms
+    private static final int UPLOAD_DONE = 0;
+    private static final int UPLOAD_PROGRESS_VISIBLE = 1;
+    private static final int UPLOAD_PROGRESS_PREFETCH = 2;
+    private static final int UPLOAD_WAITING_DECODE = 3;
     private static final Executor sThreadExecutor;
     private static final PVLock sPVLock;
     private static final Object sFreeTileLock = new Object();
@@ -722,6 +726,7 @@ public class ImageTexture implements Texture, Animatable {
 
     private final ImageWrapper mImage;
     private final Tile[] mTiles;  // Can be modified in different threads.
+    private final boolean[] mTileUploaded;
     private final int mWidth;
     // Should be protected by "synchronized."
     private final int mHeight;
@@ -733,11 +738,68 @@ public class ImageTexture implements Texture, Animatable {
     private final AtomicBoolean mFrameDirty = new AtomicBoolean();
     private final AtomicBoolean mNeedRelease = new AtomicBoolean();
     private final AtomicBoolean mReleased = new AtomicBoolean();
-    private int mUploadIndex = 0;
+    private int mUploadedCount = 0;
+    private volatile float mVisibleTop = -1f;
+    private volatile float mVisibleBottom = -1f;
+    private volatile boolean mHasVisibleRect = false;
+    private volatile WeakReference<Uploader> mUploaderRef = null;
     private boolean mImageBusy = false;
     private Runnable mAnimateRunnable = null;
 
     private WeakReference<Callback> mCallback;
+
+    static final class TileSpec {
+        @TileType
+        final int tileType;
+        final int offsetX;
+        final int offsetY;
+        final int width;
+        final int height;
+        final int borderSize;
+        final int tileSize;
+
+        TileSpec(@TileType int tileType, int offsetX, int offsetY, int width, int height) {
+            this.tileType = tileType;
+            this.offsetX = offsetX;
+            this.offsetY = offsetY;
+            this.width = width;
+            this.height = height;
+            if (tileType == TILE_SMALL) {
+                this.borderSize = SMALL_BORDER_SIZE;
+                this.tileSize = SMALL_TILE_SIZE;
+            } else {
+                this.borderSize = LARGE_BORDER_SIZE;
+                this.tileSize = LARGE_TILE_SIZE;
+            }
+        }
+    }
+
+    static ArrayList<TileSpec> buildTileSpecs(int width, int height) {
+        ArrayList<TileSpec> list = new ArrayList<>();
+        for (int x = 0; x < width; x += LARGE_CONTENT_SIZE) {
+            for (int y = 0; y < height; y += LARGE_CONTENT_SIZE) {
+                int w = Math.min(LARGE_CONTENT_SIZE, width - x);
+                int h = Math.min(LARGE_CONTENT_SIZE, height - y);
+
+                if (w <= SMALL_CONTENT_SIZE) {
+                    list.add(new TileSpec(TILE_SMALL, x, y, w, Math.min(SMALL_CONTENT_SIZE, h)));
+                    int nextHeight = h - SMALL_CONTENT_SIZE;
+                    if (nextHeight > 0) {
+                        list.add(new TileSpec(TILE_SMALL, x, y + SMALL_CONTENT_SIZE, w, nextHeight));
+                    }
+                } else if (h <= SMALL_CONTENT_SIZE) {
+                    list.add(new TileSpec(TILE_SMALL, x, y, Math.min(SMALL_CONTENT_SIZE, w), h));
+                    int nextWidth = w - SMALL_CONTENT_SIZE;
+                    if (nextWidth > 0) {
+                        list.add(new TileSpec(TILE_SMALL, x + SMALL_CONTENT_SIZE, y, nextWidth, h));
+                    }
+                } else {
+                    list.add(new TileSpec(TILE_LARGE, x, y, w, h));
+                }
+            }
+        }
+        return list;
+    }
 
     /**
      * Call {@link ImageWrapper#obtain()} first
@@ -747,64 +809,35 @@ public class ImageTexture implements Texture, Animatable {
         int width = mWidth = image.getWidth();
         int height = mHeight = image.getHeight();
         boolean opaque = mOpaque = image.isOpaque();
-        ArrayList<Tile> list = new ArrayList<>();
+        ArrayList<TileSpec> specs = buildTileSpecs(width, height);
+        Tile[] tiles = new Tile[specs.size()];
 
-        for (int x = 0; x < width; x += LARGE_CONTENT_SIZE) {
-            for (int y = 0; y < height; y += LARGE_CONTENT_SIZE) {
-                int w = Math.min(LARGE_CONTENT_SIZE, width - x);
-                int h = Math.min(LARGE_CONTENT_SIZE, height - y);
-
-                if (w <= SMALL_CONTENT_SIZE) {
-                    Tile tile = obtainSmallTile();
-                    tile.offsetX = x;
-                    tile.offsetY = y;
-                    tile.image = image;
-                    tile.setSize(TILE_SMALL, w, Math.min(SMALL_CONTENT_SIZE, h));
-                    tile.setOpaque(opaque);
-                    list.add(tile);
-
-                    int nextHeight = h - SMALL_CONTENT_SIZE;
-                    if (nextHeight > 0) {
-                        Tile nextTile = obtainSmallTile();
-                        nextTile.offsetX = x;
-                        nextTile.offsetY = y + SMALL_CONTENT_SIZE;
-                        nextTile.image = image;
-                        nextTile.setSize(TILE_SMALL, w, nextHeight);
-                        nextTile.setOpaque(opaque);
-                        list.add(nextTile);
-                    }
-                } else if (h <= SMALL_CONTENT_SIZE) {
-                    Tile tile = obtainSmallTile();
-                    tile.offsetX = x;
-                    tile.offsetY = y;
-                    tile.image = image;
-                    tile.setSize(TILE_SMALL, Math.min(SMALL_CONTENT_SIZE, w), h);
-                    tile.setOpaque(opaque);
-                    list.add(tile);
-
-                    int nextWidth = w - SMALL_CONTENT_SIZE;
-                    if (nextWidth > 0) {
-                        Tile nextTile = obtainSmallTile();
-                        nextTile.offsetX = x + SMALL_CONTENT_SIZE;
-                        nextTile.offsetY = y;
-                        nextTile.image = image;
-                        nextTile.setSize(TILE_SMALL, nextWidth, h);
-                        nextTile.setOpaque(opaque);
-                        list.add(nextTile);
-                    }
-                } else {
-                    Tile tile = obtainLargeTile();
-                    tile.offsetX = x;
-                    tile.offsetY = y;
-                    tile.image = image;
-                    tile.setSize(TILE_LARGE, w, h);
-                    tile.setOpaque(opaque);
-                    list.add(tile);
-                }
-            }
+        for (int i = 0; i < specs.size(); i++) {
+            TileSpec spec = specs.get(i);
+            Tile tile = spec.tileType == TILE_SMALL ? obtainSmallTile() : obtainLargeTile();
+            tile.offsetX = spec.offsetX;
+            tile.offsetY = spec.offsetY;
+            tile.image = image;
+            tile.setSize(spec.tileType, spec.width, spec.height);
+            tile.setOpaque(opaque);
+            tiles[i] = tile;
         }
 
-        mTiles = list.toArray(new Tile[list.size()]);
+        mTiles = tiles;
+        mTileUploaded = new boolean[mTiles.length];
+    }
+
+    public void setVisibleRange(float top, float bottom, boolean visible) {
+        mVisibleTop = top;
+        mVisibleBottom = bottom;
+        mHasVisibleRect = visible;
+        if (visible && !mReleased.get()) {
+            mImage.prefetchVisibleRange((int) top, (int) bottom);
+        }
+    }
+
+    public boolean isVisibleOnScreen() {
+        return mHasVisibleRect;
     }
 
     private static Tile obtainSmallTile() {
@@ -917,26 +950,120 @@ public class ImageTexture implements Texture, Animatable {
         return mRunning.get();
     }
 
-    private boolean uploadNextTile(GLCanvas canvas) {
-        if (mUploadIndex == mTiles.length) return true;
+    private int pickNextTileIndex(final Uploader uploader) {
+        if (mUploadedCount >= mTiles.length) {
+            return -2;
+        }
+        final boolean hasVis = mHasVisibleRect;
+        final float visTop = mVisibleTop;
+        final float visBot = mVisibleBottom;
+        final float visCenter = (visTop + visBot) * 0.5f;
 
+        int bestVisReady = -1;
+        int bestAnyReady = -1;
+        float bestAnyDist = Float.MAX_VALUE;
+        int firstUnreadyVis = -1;
+        int bestUnreadyAny = -1;
+        float bestUnreadyDist = Float.MAX_VALUE;
+
+        for (int i = 0; i < mTiles.length; i++) {
+            if (mTileUploaded[i]) continue;
+            Tile t = mTiles[i];
+            if (t.image == null) {
+                mTileUploaded[i] = true;
+                mUploadedCount++;
+                continue;
+            }
+            boolean intersectsVis = hasVis && (t.offsetY + t.contentHeight > visTop) && (t.offsetY < visBot);
+            boolean ready = t.image.isRegionReady(t.offsetY, t.contentHeight);
+            if (ready) {
+                if (intersectsVis) {
+                    bestVisReady = i;
+                    break;
+                }
+                if (!hasVis) {
+                    bestAnyReady = i;
+                    break;
+                }
+                float tileCenter = t.offsetY + t.contentHeight * 0.5f;
+                float dist = Math.abs(tileCenter - visCenter);
+                if (dist < bestAnyDist) {
+                    bestAnyDist = dist;
+                    bestAnyReady = i;
+                }
+            } else {
+                if (intersectsVis && firstUnreadyVis < 0) {
+                    firstUnreadyVis = i;
+                }
+                if (!hasVis) {
+                    if (bestUnreadyAny < 0) {
+                        bestUnreadyAny = i;
+                    }
+                } else {
+                    float tileCenter = t.offsetY + t.contentHeight * 0.5f;
+                    float dist = Math.abs(tileCenter - visCenter);
+                    if (dist < bestUnreadyDist) {
+                        bestUnreadyDist = dist;
+                        bestUnreadyAny = i;
+                    }
+                }
+            }
+        }
+
+        int unreadyToWarm = firstUnreadyVis >= 0 ? firstUnreadyVis : bestUnreadyAny;
+        if (unreadyToWarm >= 0) {
+            Tile warmTile = mTiles[unreadyToWarm];
+            if (warmTile.image != null && uploader != null) {
+                warmTile.image.prepareRegionAsync(warmTile.offsetY, warmTile.contentHeight,
+                        () -> uploader.notifyRegionReady(ImageTexture.this));
+            }
+        }
+
+        if (bestVisReady >= 0) return bestVisReady;
+        if (bestAnyReady >= 0) return bestAnyReady;
+        return mUploadedCount >= mTiles.length ? -2 : -1;
+    }
+
+    private int uploadNextTile(GLCanvas canvas, Uploader uploader) {
+        if (mUploadedCount >= mTiles.length) return UPLOAD_DONE;
+
+        boolean uploadedVisible = false;
         synchronized (mTiles) {
-            Tile next = mTiles[mUploadIndex++];
+            int idx = pickNextTileIndex(uploader);
+            if (idx == -2) {
+                return UPLOAD_DONE;
+            }
+            if (idx == -1) {
+                return UPLOAD_WAITING_DECODE;
+            }
+            Tile next = mTiles[idx];
+            if (mHasVisibleRect && (next.offsetY + next.contentHeight > mVisibleTop) && (next.offsetY < mVisibleBottom)) {
+                uploadedVisible = true;
+            }
 
             // Make sure tile has not already been recycled by the time
             // this is called (race condition in onGLIdle)
             if (next.image != null) {
                 boolean hasBeenLoad = next.isLoaded();
                 next.updateContent(canvas);
+                if (!next.isContentValid()) {
+                    if (uploader != null && !mReleased.get()) {
+                        next.image.prepareRegionAsync(next.offsetY, next.contentHeight,
+                                () -> uploader.notifyRegionReady(ImageTexture.this));
+                    }
+                    return UPLOAD_WAITING_DECODE;
+                }
 
-                // It will take some time for a texture to be drawn for the first
-                // time. When scrolling, we need to draw several tiles on the screen
-                // at the same time. It may cause a UI jank even these textures has
-                // been uploaded.
-                if (!hasBeenLoad) next.draw(canvas, 0, 0);
+                // 用 1x1 绘制触发 GPU 驱动提前完成纹理上传与采样器绑定，同时避免整块大纹理填充开销
+                if (!hasBeenLoad) next.draw(canvas, 0, 0, 1, 1);
             }
+            mTileUploaded[idx] = true;
+            mUploadedCount++;
         }
-        return mUploadIndex == mTiles.length;
+        if (mUploadedCount >= mTiles.length) {
+            return UPLOAD_DONE;
+        }
+        return uploadedVisible ? UPLOAD_PROGRESS_VISIBLE : UPLOAD_PROGRESS_PREFETCH;
     }
 
     @Override
@@ -953,8 +1080,12 @@ public class ImageTexture implements Texture, Animatable {
     private void syncFrame() {
         if (mFrameDirty.getAndSet(false)) {
             // invalid tiles
-            for (Tile tile : mTiles) {
-                tile.invalidateContent();
+            synchronized (mTiles) {
+                for (int i = 0; i < mTiles.length; i++) {
+                    mTiles[i].invalidateContent();
+                    mTileUploaded[i] = false;
+                }
+                mUploadedCount = 0;
             }
         }
     }
@@ -1056,7 +1187,7 @@ public class ImageTexture implements Texture, Animatable {
     }
 
     public boolean isReady() {
-        return mUploadIndex == mTiles.length;
+        return mUploadedCount >= mTiles.length;
     }
 
     public void recycle() {
@@ -1089,18 +1220,13 @@ public class ImageTexture implements Texture, Animatable {
         }
     }
 
-    @IntDef({TILE_SMALL, TILE_LARGE})
-    @Retention(RetentionPolicy.SOURCE)
-    private @interface TileType {
-    }
-
     public interface Callback {
         void invalidateImageTexture(ImageTexture who);
     }
 
     public static class Uploader implements GLRoot.OnGLIdleListener {
-        private final ArrayDeque<ImageTexture> mTextures =
-                new ArrayDeque<>(INIT_CAPACITY);
+        private final ArrayList<ImageTexture> mTextures =
+                new ArrayList<>(INIT_CAPACITY);
 
         private final GLRoot mGlRoot;
         private boolean mIsQueued = false;
@@ -1114,35 +1240,74 @@ public class ImageTexture implements Texture, Animatable {
         }
 
         public synchronized void addTexture(ImageTexture t) {
-            if (t.isReady()) return;
-            mTextures.addLast(t);
+            if (t.isReady() || t.mReleased.get()) return;
+            t.mUploaderRef = new WeakReference<>(this);
+            if (!mTextures.contains(t)) {
+                mTextures.add(t);
+            }
 
             if (mIsQueued) return;
             mIsQueued = true;
             mGlRoot.addOnGLIdleListener(this);
         }
 
+        public synchronized void notifyRegionReady(ImageTexture t) {
+            if (t == null || t.isReady() || t.mReleased.get()) return;
+            if (!mTextures.contains(t)) {
+                mTextures.add(t);
+            }
+            if (!mIsQueued) {
+                mIsQueued = true;
+                mGlRoot.addOnGLIdleListener(this);
+            }
+            mGlRoot.requestRender();
+        }
+
         @Override
         public boolean onGLIdle(GLCanvas canvas, boolean renderRequested) {
-            ArrayDeque<ImageTexture> deque = mTextures;
+            ArrayList<ImageTexture> list = mTextures;
+            boolean anyVisibleUploaded = false;
             synchronized (this) {
                 long now = SystemClock.uptimeMillis();
                 long dueTime = now + UPLOAD_TILE_LIMIT;
-                while (now < dueTime && !deque.isEmpty()) {
-                    ImageTexture t = deque.peekFirst();
-                    if (t.uploadNextTile(canvas)) {
-                        deque.removeFirst();
-                        mGlRoot.requestRender();
+                while (now < dueTime && !list.isEmpty()) {
+                    // 优先上传当前屏幕可见的 ImageTexture，避免被离屏预绑定长图阻塞
+                    int targetPos = 0;
+                    for (int i = 0; i < list.size(); i++) {
+                        if (list.get(i).isVisibleOnScreen()) {
+                            targetPos = i;
+                            break;
+                        }
+                    }
+                    ImageTexture t = list.get(targetPos);
+                    if (t.mReleased.get()) {
+                        list.remove(targetPos);
+                        continue;
+                    }
+                    int res = t.uploadNextTile(canvas, this);
+                    if (res == UPLOAD_DONE || res == UPLOAD_WAITING_DECODE) {
+                        list.remove(targetPos);
+                    }
+                    if (res == UPLOAD_PROGRESS_VISIBLE || (res == UPLOAD_DONE && t.isVisibleOnScreen())) {
+                        anyVisibleUploaded = true;
                     }
                     now = SystemClock.uptimeMillis();
                 }
                 mIsQueued = !mTextures.isEmpty();
+                // 仅当可见区域有新纹理就绪时才请求重绘，避免离屏预上传打断 IdleRunner
+                if (anyVisibleUploaded) {
+                    mGlRoot.requestRender();
+                }
 
                 // return true to keep this listener in the queue
                 return mIsQueued;
             }
         }
     }
+
+    @IntDef({TILE_SMALL, TILE_LARGE})
+    @Retention(RetentionPolicy.SOURCE)
+    private @interface TileType {}
 
     private static class Tile extends NativeTexture {
 
@@ -1155,6 +1320,7 @@ public class ImageTexture implements Texture, Animatable {
         public int borderSize;
         @TileType
         private int mTileType;
+        private boolean mLastUploadSucceeded = true;
 
         private static void freeSmallTile(Tile tile) {
             tile.invalidate();
@@ -1184,6 +1350,7 @@ public class ImageTexture implements Texture, Animatable {
             } else {
                 throw new IllegalStateException("Not support tile type: " + tileType);
             }
+
             contentWidth = width;
             contentHeight = height;
 
@@ -1194,17 +1361,28 @@ public class ImageTexture implements Texture, Animatable {
         }
 
         @Override
+        public void updateContent(GLCanvas canvas) {
+            boolean wasLoaded = isLoaded();
+            mLastUploadSucceeded = true;
+            super.updateContent(canvas);
+            if (!mLastUploadSucceeded) {
+                invalidateContent();
+                // 首次上传失败时尚未分配 GL 纹理存储，释放句柄以保持 STATE_UNLOADED
+                if (!wasLoaded && isLoaded()) {
+                    recycle();
+                }
+            }
+        }
+
+        @Override
         protected void texImage(boolean init) {
             if (image != null && !image.isRecycled()) {
-                int w, h;
-                if (init) {
-                    w = mTextureWidth;
-                    h = mTextureHeight;
-                } else {
-                    w = mWidth;
-                    h = mHeight;
-                }
-                image.texImage(init, offsetX - borderSize, offsetY - borderSize, w, h);
+                int w = init ? mTextureWidth : mWidth;
+                int h = init ? mTextureHeight : mHeight;
+                mLastUploadSucceeded = image.texImage(init, offsetX - borderSize, offsetY - borderSize,
+                        w, h, mTextureWidth, mTextureHeight);
+            } else {
+                mLastUploadSucceeded = false;
             }
         }
 

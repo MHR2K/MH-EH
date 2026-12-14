@@ -44,6 +44,7 @@ import com.hippo.unifile.UniFile;
 import com.hippo.lib.yorozuya.FileUtils;
 import com.hippo.lib.yorozuya.IOUtils;
 import com.hippo.lib.yorozuya.MathUtils;
+import com.hippo.lib.yorozuya.StringUtils;
 import com.hippo.lib.yorozuya.Utilities;
 
 import java.io.File;
@@ -80,12 +81,16 @@ public final class SpiderDen {
     // SMB 扩展名缓存：gid -> 已发现的文件扩展名（如 ".jpg"），避免重复探测
     private static final ConcurrentHashMap<Long, String> sSmbExtCache = new ConcurrentHashMap<>();
 
-    // 本地 CBZ 随机访问句柄：ZipFile 读一次中央目录后可按条目 O(1) 定位解压。
+    // 本地/SAF CBZ 随机访问句柄：读取一次中央目录后可按条目 O(1) 定位解压，
     // 避免 ZipInputStream 每读一页都从第 0 个 entry 顺序扫描（O(N)，越往后越慢）。
     @Nullable
-    private java.util.zip.ZipFile mCbzZipFile;
+    private CbzRandomAccess mCbzRandomAccess;
     @Nullable
     private android.net.Uri mCbzZipSourceUri;
+    private boolean mCbzDirProbed = false;
+    private boolean mCbzOnlyMode = false;
+    @Nullable
+    private UniFile mCachedCbzFile;
     private final Object mCbzZipLock = new Object();
 
     public static void initialize(Context context) {
@@ -454,12 +459,21 @@ public final class SpiderDen {
         }
 
         int targetIndex = resolveTargetIndex(index);
-        // Find image file in download dir
-        UniFile img = findImageFileWithTarget(dir, index, targetIndex);
-        if (img != null) return true;
-        // 若是 CBZ 模式：检查压缩包内是否包含对应条目
-        UniFile cbz = com.hippo.ehviewer.util.CbzUtils.findCbzFile(dir);
-        if (cbz == null) return false;
+        UniFile cbz = getCbzOnlyFast(dir);
+        if (cbz == null) {
+            // Find image file in download dir
+            UniFile img = findImageFileWithTarget(dir, index, targetIndex);
+            if (img != null) return true;
+            // 若是 CBZ 模式：检查压缩包内是否包含对应条目
+            cbz = findCbzFileCached(dir);
+            if (cbz == null) return false;
+        }
+
+        CbzRandomAccess ra = getCbzRandomAccess(cbz);
+        if (ra != null) {
+            return ra.findEntry(index, targetIndex, GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS) != null;
+        }
+
         java.io.InputStream base = null; ZipInputStream zis = null;
         try {
             base = cbz.openInputStream();
@@ -535,6 +549,7 @@ public final class SpiderDen {
             // Fix extension
             extension = fixExtension(extension);
             // Copy from cache to download dir
+            invalidateCbzDirCache();
             int targetIndex = resolveTargetIndex(index);
             UniFile file = dir.createFile(generateImageFilename(targetIndex, extension));
             if (file == null) {
@@ -607,6 +622,7 @@ public final class SpiderDen {
         if (dir == null) {
             return false;
         }
+        invalidateCbzDirCache();
 
         boolean result = false;
         int targetIndex = resolveTargetIndex(index);
@@ -658,6 +674,7 @@ public final class SpiderDen {
             extension = fixExtension(extension);
         }
 
+        invalidateCbzDirCache();
         int targetIndex = resolveTargetIndex(index);
         UniFile file = dir.createFile(generateImageFilename(targetIndex, extension));
         if (file != null) {
@@ -695,49 +712,116 @@ public final class SpiderDen {
         return sCache.getInputStreamPipe(key);
     }
 
+    private void invalidateCbzDirCache() {
+        synchronized (mCbzZipLock) {
+            mCbzDirProbed = false;
+            mCbzOnlyMode = false;
+            mCachedCbzFile = null;
+        }
+    }
+
+    private void probeCbzDirLocked(@NonNull UniFile dir) {
+        mCbzDirProbed = true;
+        mCbzOnlyMode = false;
+        mCachedCbzFile = null;
+        UniFile[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        UniFile foundCbz = null;
+        int cbzCount = 0;
+        int looseImgCount = 0;
+        for (UniFile f : files) {
+            if (f == null || !f.isFile()) continue;
+            String name = f.getName();
+            if (name == null) continue;
+            String lower = name.toLowerCase(Locale.US);
+            if (lower.endsWith(".cbz")) {
+                cbzCount++;
+                if (foundCbz == null) {
+                    foundCbz = f;
+                }
+            } else if (StringUtils.endsWith(lower, GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS)) {
+                looseImgCount++;
+            }
+        }
+        if (cbzCount == 1) {
+            mCachedCbzFile = foundCbz;
+            mCbzOnlyMode = (looseImgCount == 0);
+        }
+    }
+
     /**
-     * 获取 CBZ 的随机访问句柄（{@link ZipFile}：读一次中央目录，之后按条目 O(1) 定位解压）。
-     * 仅当 CBZ 是本地文件（file:// URI）时可用；否则返回 null，调用方回退 ZipInputStream。
-     * 句柄按 CBZ 缓存，跨页复用；由 {@link #closeCbzZipFile()} 释放。
+     * 只读模式下若目录仅有单个 CBZ 且无散图，直接返回缓存的 CBZ，跳过每页散图探测。
      */
     @Nullable
-    private java.util.zip.ZipFile getCbzZipFile(UniFile cbz) {
-        android.net.Uri uri = cbz.getUri();
-        if (uri == null || !"file".equals(uri.getScheme()) || uri.getPath() == null) {
+    private UniFile getCbzOnlyFast(@NonNull UniFile dir) {
+        if (mMode != SpiderQueen.MODE_READ || shouldSyncDownloadWhileReading()) {
             return null;
         }
         synchronized (mCbzZipLock) {
-            if (mCbzZipFile != null && uri.equals(mCbzZipSourceUri)) {
-                return mCbzZipFile;
+            if (!mCbzDirProbed) {
+                probeCbzDirLocked(dir);
+            }
+            return mCbzOnlyMode ? mCachedCbzFile : null;
+        }
+    }
+
+    @Nullable
+    private UniFile findCbzFileCached(@NonNull UniFile dir) {
+        if (mMode == SpiderQueen.MODE_READ && !shouldSyncDownloadWhileReading()) {
+            synchronized (mCbzZipLock) {
+                if (!mCbzDirProbed) {
+                    probeCbzDirLocked(dir);
+                }
+                return mCachedCbzFile;
+            }
+        }
+        return com.hippo.ehviewer.util.CbzUtils.findCbzFile(dir);
+    }
+
+    /**
+     * 获取 CBZ 的随机访问句柄（支持本地 file:// 与 SAF content://），
+     * 读一次中央目录并建立 O(1) 页码索引，跨页复用；由 {@link #closeCbzZipFile()} 释放。
+     */
+    @Nullable
+    private CbzRandomAccess getCbzRandomAccess(@NonNull UniFile cbz) {
+        android.net.Uri uri = cbz.getUri();
+        if (uri == null) {
+            return null;
+        }
+        synchronized (mCbzZipLock) {
+            if (mCbzRandomAccess != null && uri.equals(mCbzZipSourceUri)) {
+                return mCbzRandomAccess;
             }
             closeCbzZipFileLocked();
+            Context ctx = null;
             try {
-                java.util.zip.ZipFile zf = new java.util.zip.ZipFile(new File(uri.getPath()));
-                mCbzZipFile = zf;
-                mCbzZipSourceUri = uri;
-                return zf;
-            } catch (Throwable e) {
-                android.util.Log.w("SpiderDen", "getCbzZipFile failed, fallback to ZipInputStream", e);
-                mCbzZipFile = null;
-                mCbzZipSourceUri = null;
-                return null;
+                ctx = com.hippo.ehviewer.EhApplication.getInstance();
+            } catch (Throwable ignored) {
             }
+            CbzRandomAccess ra = CbzRandomAccess.open(ctx, uri);
+            if (ra != null) {
+                mCbzRandomAccess = ra;
+                mCbzZipSourceUri = uri;
+                return ra;
+            }
+            return null;
         }
     }
 
     private void closeCbzZipFileLocked() {
-        if (mCbzZipFile != null) {
-            try {
-                mCbzZipFile.close();
-            } catch (Throwable ignore) {
-                // Ignore
-            }
-            mCbzZipFile = null;
+        if (mCbzRandomAccess != null) {
+            mCbzRandomAccess.close();
+            mCbzRandomAccess = null;
         }
         mCbzZipSourceUri = null;
+        mCbzDirProbed = false;
+        mCbzOnlyMode = false;
+        mCachedCbzFile = null;
     }
 
-    /** 释放本地 CBZ 随机访问句柄（Queen 停止时调用）。 */
+    /** 释放本地/SAF CBZ 随机访问句柄（Queen 停止时调用）。 */
     public void closeCbzZipFile() {
         synchronized (mCbzZipLock) {
             closeCbzZipFileLocked();
@@ -807,18 +891,18 @@ public final class SpiderDen {
     }
 
     /**
-     * 基于 {@link ZipFile} 的随机访问读页管道：按中央目录 O(1) 定位条目。
-     * 注意：不关闭 ZipFile（跨页共享，由 SpiderDen 统一释放）。
+     * 基于 {@link CbzRandomAccess} 的随机访问读页管道：按中央目录 O(1) 定位条目。
+     * 注意：不关闭 CbzRandomAccess（跨页共享，由 SpiderDen 统一释放）。
      */
-    private static final class CbzZipFileInputStreamPipe implements InputStreamPipe {
-        private final java.util.zip.ZipFile mZipFile;
+    private static final class CbzRandomAccessInputStreamPipe implements InputStreamPipe {
+        private final CbzRandomAccess mRandomAccess;
         private final int mIndex;
         private final int mTargetIndex;
         private final String[] mExts;
         private java.io.InputStream mIs;
 
-        CbzZipFileInputStreamPipe(java.util.zip.ZipFile zipFile, int index, int targetIndex, String[] exts) {
-            mZipFile = zipFile;
+        CbzRandomAccessInputStreamPipe(CbzRandomAccess randomAccess, int index, int targetIndex, String[] exts) {
+            mRandomAccess = randomAccess;
             mIndex = index;
             mTargetIndex = targetIndex;
             mExts = exts;
@@ -835,11 +919,11 @@ public final class SpiderDen {
         @Override
         public java.io.InputStream open() throws IOException {
             if (mIs != null) return mIs;
-            ZipEntry entry = findCbzEntry(mZipFile, mIndex, mTargetIndex, mExts);
+            CbzRandomAccess.EntryHandle entry = mRandomAccess.findEntry(mIndex, mTargetIndex, mExts);
             if (entry == null) {
                 throw new IOException("Entry not found in CBZ for index=" + mIndex + ", targetIndex=" + mTargetIndex);
             }
-            mIs = mZipFile.getInputStream(entry);
+            mIs = mRandomAccess.openInputStream(entry);
             return mIs;
         }
 
@@ -847,16 +931,16 @@ public final class SpiderDen {
         public void close() {
             com.hippo.lib.yorozuya.IOUtils.closeQuietly(mIs);
             mIs = null;
-            // 不关闭 mZipFile —— 跨页共享
+            // 不关闭 mRandomAccess —— 跨页共享
         }
     }
 
     private InputStreamPipe openCbzInputStreamPipe(@NonNull UniFile cbz, int index, int targetIndex) {
         final String[] exts = GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS;
-        // 快路径：ZipFile 中央目录随机访问（O(1) 定位条目，避免 ZipInputStream 顺序扫描）
-        final java.util.zip.ZipFile zf = getCbzZipFile(cbz);
-        if (zf != null) {
-            return new CbzZipFileInputStreamPipe(zf, index, targetIndex, exts);
+        // 快路径：中央目录随机访问（O(1) 定位条目，避免 ZipInputStream 顺序扫描）
+        final CbzRandomAccess ra = getCbzRandomAccess(cbz);
+        if (ra != null) {
+            return new CbzRandomAccessInputStreamPipe(ra, index, targetIndex, exts);
         }
         // 回退：ZipInputStream 顺序扫描（非本地文件时）
         final UniFile cbzFinal = cbz;
@@ -937,12 +1021,16 @@ public final class SpiderDen {
             return null;
         }
         int targetIndex = resolveTargetIndex(index);
+        UniFile fastCbz = getCbzOnlyFast(dir);
+        if (fastCbz != null) {
+            return openCbzInputStreamPipe(fastCbz, index, targetIndex);
+        }
         UniFile file = findImageFileWithTarget(dir, index, targetIndex);
         if (file != null) {
             return new UniFileInputStreamPipe(file);
         }
         // 尝试从 CBZ 中读取
-        UniFile cbz = com.hippo.ehviewer.util.CbzUtils.findCbzFile(dir);
+        UniFile cbz = findCbzFileCached(dir);
         if (cbz == null) {
             return null;
         }
