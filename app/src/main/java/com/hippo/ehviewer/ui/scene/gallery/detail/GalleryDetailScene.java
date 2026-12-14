@@ -444,6 +444,12 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
 
     private ExecutorService executorService;
     private EhTagDatabase ehTags;
+    private boolean mLastShowTagTranslations;
+    private final EhTagDatabase.UpdateListener mTagUpdateListener = db -> {
+        if (mGalleryDetail != null && mTags != null && Settings.getShowTagTranslations()) {
+            bindTags(mGalleryDetail.tags);
+        }
+    };
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -832,11 +838,21 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
     @Override
     public void onViewCreated(View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
+        EhTagDatabase.addUpdateListener(mTagUpdateListener);
     }
 
     @Override
     public void onResume() {
         super.onResume();
+        if (mGalleryDetail != null && mTags != null) {
+            Context ctx = getEHContext();
+            boolean showTranslations = Settings.getShowTagTranslations();
+            EhTagDatabase currentDb = (ctx != null && showTranslations)
+                    ? EhTagDatabase.getInstance(ctx) : null;
+            if (currentDb != ehTags || mLastShowTagTranslations != showTranslations) {
+                bindTags(mGalleryDetail.tags);
+            }
+        }
         GalleryInfo info = getGalleryInfo();
         if (info != null && mGalleryDetail != null && mPages != null) {
             bindReadProgress(info);
@@ -857,6 +873,7 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        EhTagDatabase.removeUpdateListener(mTagUpdateListener);
 
         Context context = getEHContext();
         AssertUtils.assertNotNull(context);
@@ -1385,7 +1402,8 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
             mNoTags.setVisibility(View.GONE);
         }
 
-        ehTags = Settings.getShowTagTranslations() ? EhTagDatabase.getInstance(context) : null;
+        mLastShowTagTranslations = Settings.getShowTagTranslations();
+        ehTags = mLastShowTagTranslations ? EhTagDatabase.getInstance(context) : null;
 
         int colorTag = AttrResources.getAttrColor(context, R.attr.tagBackgroundColor);
         int colorName = AttrResources.getAttrColor(context, R.attr.tagGroupBackgroundColor);
@@ -2021,9 +2039,7 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
         if (tagDialog == null) {
             tagDialog = new GalleryListSceneDialog(this);
         }
-        if (ehTags == null) {
-            ehTags = EhTagDatabase.getInstance(mContext);
-        }
+        ehTags = Settings.getShowTagTranslations() ? EhTagDatabase.getInstance(mContext) : null;
         tagDialog.setTagName(tag);
         tagDialog.showTagLongPressDialog(ehTags);
     }

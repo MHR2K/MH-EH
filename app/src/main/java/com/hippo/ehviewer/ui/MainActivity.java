@@ -447,6 +447,9 @@ public final class MainActivity extends StageActivity
             ((EhApplication) getApplication()).recreate();
         });
 
+        // 无论冷启动还是进程重建恢复，都立即在后台加载/更新标签库
+        EhTagDatabase.update(this);
+
         if (savedInstanceState == null) {
             onInit();
             // 延迟非关键初始化到首帧之后
@@ -458,7 +461,7 @@ public final class MainActivity extends StageActivity
 
     /**
      * 延迟执行非关键初始化任务到首帧之后
-     * 包括：下载位置检查、网络警告、标签库更新
+     * 包括：下载位置检查、网络警告
      */
     private void postDelayedNonCriticalInitialization() {
         SimpleHandler.getInstance().postDelayed(() -> {
@@ -471,8 +474,6 @@ public final class MainActivity extends StageActivity
             if (Settings.getCellularNetworkWarning()) {
                 checkCellularNetwork();
             }
-            // 更新标签库（后台操作，不阻塞）
-            EhTagDatabase.update(this);
         }, 300); // 延迟300ms，确保首帧已渲染
     }
 

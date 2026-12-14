@@ -871,9 +871,7 @@ public final class GalleryListScene extends BaseScene
             chip.setChipBackgroundColor(ColorStateList.valueOf(colorTag));
             chip.setTextColor(Color.WHITE);
             if (Settings.getShowTagTranslations()) {
-                if (ehTags == null) {
-                    ehTags = EhTagDatabase.getInstance(getContext());
-                }
+                ehTags = EhTagDatabase.getInstance(getContext());
                 chip.setText(TagTranslationUtil.getTagCNBody(tagName.split(":"), ehTags));
             } else {
                 String[] tagSplit = tagName.split(":");
@@ -888,12 +886,11 @@ public final class GalleryListScene extends BaseScene
             chip.setChipBackgroundColor(ColorStateList.valueOf(colorTag));
             chip.setTextColor(Color.WHITE);
             if (Settings.getShowTagTranslations()) {
-                if (ehTags == null) {
-                    ehTags = EhTagDatabase.getInstance(getContext());
-                }
+                ehTags = EhTagDatabase.getInstance(getContext());
                 chip.setText(TagTranslationUtil.getTagCNBody(tagName.split(":"), ehTags));
             } else {
-                chip.setText(tagName.split(":")[1]);
+                String[] parts = tagName.split(":");
+                chip.setText(parts.length > 1 ? parts[1] : tagName);
             }
             chip.setOnClickListener(l -> onTagClick(tagName));
             chip.setOnLongClickListener(l -> onTagLongClick(tagName));
@@ -907,9 +904,7 @@ public final class GalleryListScene extends BaseScene
         if (tagDialog == null) {
             tagDialog = new GalleryListSceneDialog(this);
         }
-        if (ehTags == null) {
-            ehTags = EhTagDatabase.getInstance(getContext());
-        }
+        ehTags = EhTagDatabase.getInstance(getContext());
         tagDialog.setTagName(tagName);
         tagDialog.showTagLongPressDialog(ehTags);
         return true;
@@ -1112,9 +1107,7 @@ public final class GalleryListScene extends BaseScene
 
             //汉化or不汉化
             if (translation) {
-                if (ehTags == null) {
-                    ehTags = EhTagDatabase.getInstance(context);
-                }
+                ehTags = EhTagDatabase.getInstance(context);
                 //根据‘：’分割字符串为组名和标签名
                 //String[] tags = text.split(":");
                 //quickSearch.name = TagTranslationUtil.getTagCN(tags, ehTags);
@@ -1181,6 +1174,9 @@ public final class GalleryListScene extends BaseScene
         if (context == null) {
             return new View(null);
         }
+        if (mBookmarksDraw != null) {
+            mBookmarksDraw.destroy();
+        }
         mBookmarksDraw = new BookmarksDraw(getEHContext(), inflater, ehTags);
         return mBookmarksDraw.onCreate(this);
     }
@@ -1190,8 +1186,24 @@ public final class GalleryListScene extends BaseScene
         if (context == null) {
             return null;
         }
+        if (mSubscriptionDraw != null) {
+            mSubscriptionDraw.destroy();
+        }
         mSubscriptionDraw = new SubscriptionDraw(getEHContext(), inflater, mClient, getTag(), ehTags);
         return mSubscriptionDraw.onCreate(drawPager, getActivity2(), this);
+    }
+
+    @Override
+    public void onDestroyDrawerView() {
+        super.onDestroyDrawerView();
+        if (mBookmarksDraw != null) {
+            mBookmarksDraw.destroy();
+            mBookmarksDraw = null;
+        }
+        if (mSubscriptionDraw != null) {
+            mSubscriptionDraw.destroy();
+            mSubscriptionDraw = null;
+        }
     }
 
     @Override

@@ -86,6 +86,16 @@ public class TagSelectorActivity extends EhActivity {
     // 混合列表，Adapter 会根据类型区分渲染
     private List<Object> displayList = new ArrayList<>();
     private EhTagDatabase ehTags;
+    private final EhTagDatabase.UpdateListener tagUpdateListener = db -> {
+        if (db != null && ehTags == null && !isFinishing() && !isDestroyed()) {
+            ehTags = db;
+            for (TagGroup group : allGroups) {
+                if (!group.namespace.equals("language") && group.loadedTags.isEmpty()) {
+                    loadNextBatch(group);
+                }
+            }
+        }
+    };
 
     private boolean isDarkMode = false;
     private boolean isChineseSystem = true;
@@ -108,6 +118,7 @@ public class TagSelectorActivity extends EhActivity {
         checkSystemEnvironment();
 
         ehTags = EhTagDatabase.getInstance(this);
+        EhTagDatabase.addUpdateListener(tagUpdateListener);
 
         initView();
         initGroupsStructure();
@@ -129,6 +140,12 @@ public class TagSelectorActivity extends EhActivity {
         adapter = new TagAdapter();
         recyclerView.setAdapter(adapter);
         updateInfo();
+    }
+
+    @Override
+    protected void onDestroy() {
+        EhTagDatabase.removeUpdateListener(tagUpdateListener);
+        super.onDestroy();
     }
 
     private void checkSystemEnvironment() {

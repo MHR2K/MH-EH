@@ -63,7 +63,14 @@ public class SubscriptionDraw {
 
     private UserTagList userTagList;
 
-    private final EhTagDatabase ehTags;
+    private EhTagDatabase ehTags;
+    private SubscriptionItemAdapter adapter;
+    private final EhTagDatabase.UpdateListener tagUpdateListener = db -> {
+        ehTags = db;
+        if (adapter != null) {
+            adapter.notifyDataSetChanged();
+        }
+    };
 
     private String tagName;
 
@@ -125,6 +132,7 @@ public class SubscriptionDraw {
                 e.printStackTrace();
             }
         }
+        EhTagDatabase.addUpdateListener(tagUpdateListener);
 
         return subscriptionView;
     }
@@ -167,7 +175,7 @@ public class SubscriptionDraw {
 //            name.add(userTag.getName(ehTags));
 //        }
 
-        SubscriptionItemAdapter adapter = new SubscriptionItemAdapter(context, userTagList, ehTags);
+        adapter = new SubscriptionItemAdapter(context, userTagList, ehTags);
 
         listView.setAdapter(adapter);
         listView.setOnItemClickListener((parent, view1, position, id) -> {
@@ -269,7 +277,14 @@ public class SubscriptionDraw {
         return true;
     }
 
+    public void destroy() {
+        EhTagDatabase.removeUpdateListener(tagUpdateListener);
+    }
+
     public void resume() {
+        if (adapter != null) {
+            adapter.notifyDataSetChanged();
+        }
         Object scrollY = ehApplication.getTempCache(SUBSCRIPTION_DRAW_SCROLL_Y);
         Object pos = ehApplication.getTempCache(SUBSCRIPTION_DRAW_POS);
         if (scrollY != null && pos != null) {

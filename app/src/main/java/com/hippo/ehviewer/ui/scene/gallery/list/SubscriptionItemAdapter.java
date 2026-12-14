@@ -17,13 +17,15 @@ import com.hippo.ehviewer.client.data.userTag.UserTagList;
 
 public class SubscriptionItemAdapter extends BaseAdapter {
 
+    private final Context context;
     private final UserTagList userTagList;
 
     private final LayoutInflater inflater;
 
-    private final EhTagDatabase ehTags;
+    private EhTagDatabase ehTags;
 
     public SubscriptionItemAdapter(Context context,UserTagList userTagList,EhTagDatabase ehTags){
+        this.context = context;
         this.userTagList = userTagList;
         if (ehTags==null){
             this.ehTags = EhTagDatabase.getInstance(context);
@@ -65,6 +67,10 @@ public class SubscriptionItemAdapter extends BaseAdapter {
 
         TextView textView = view.findViewById(R.id.label);
 
+        EhTagDatabase db = EhTagDatabase.getInstance(context);
+        if (db != null) {
+            ehTags = db;
+        }
         textView.setText(userTag.getName(ehTags));
 
 

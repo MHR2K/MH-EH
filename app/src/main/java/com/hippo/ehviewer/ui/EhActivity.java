@@ -77,8 +77,8 @@ public abstract class EhActivity extends AppCompatActivity {
         ((EhApplication) getApplication()).onUserInteraction();
     }
 
-    @Override
-    protected void attachBaseContext(Context newBase) {
+    @NonNull
+    public static Locale resolveAppLocale() {
         Locale locale = null;
         String language = Settings.getAppLanguage();
         if (language != null && !language.equals("system")) {
@@ -95,7 +95,19 @@ public abstract class EhActivity extends AppCompatActivity {
         if (locale == null) {
             locale = Resources.getSystem().getConfiguration().locale;
         }
-        newBase = ContextLocalWrapper.wrap(newBase, locale);
+        return locale;
+    }
+
+    @NonNull
+    public static Context createLocaleContext(@NonNull Context base) {
+        Configuration config = new Configuration(base.getResources().getConfiguration());
+        config.setLocale(resolveAppLocale());
+        return base.createConfigurationContext(config);
+    }
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        newBase = ContextLocalWrapper.wrap(newBase, resolveAppLocale());
         super.attachBaseContext(newBase);
         Context context = newBase;
     }

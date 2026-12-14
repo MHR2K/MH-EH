@@ -101,8 +101,6 @@ public class SearchBar extends CardView implements View.OnClickListener,
 
     private boolean mInAnimation;
 
-    private boolean showTranslation;
-
     private boolean isComeFromDownload = false;
 
     public SearchBar(Context context) {
@@ -121,7 +119,6 @@ public class SearchBar extends CardView implements View.OnClickListener,
     }
 
     private void init(Context context) {
-        showTranslation = Settings.getShowTagTranslations();
         mSearchDatabase = SearchDatabase.getInstance(getContext());
 
         LayoutInflater inflater = LayoutInflater.from(context);
@@ -190,6 +187,7 @@ public class SearchBar extends CardView implements View.OnClickListener,
             mSuggestionList.add(new HistorySuggestion(keyword));
         }
 
+        boolean showTagTranslation = Settings.getShowTagTranslations();
         EhTagDatabase ehTagDatabase = EhTagDatabase.getInstance(getContext());
         if (!TextUtils.isEmpty(text) && ehTagDatabase != null) {
             String[] s = text.split(" ");
@@ -213,7 +211,7 @@ public class SearchBar extends CardView implements View.OnClickListener,
                     List<Pair<String, String>> searchHints = ehTagDatabase.suggest(keyword);
 
                     for (Pair<String, String> searchHint : searchHints) {
-                        if (showTranslation) {
+                        if (showTagTranslation) {
                             mSuggestionList.add(new TagSuggestion(searchHint.first, searchHint.second));
                         } else {
                             mSuggestionList.add(new TagSuggestion(null, searchHint.second));

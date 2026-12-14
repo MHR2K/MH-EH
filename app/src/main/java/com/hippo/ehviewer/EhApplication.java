@@ -52,6 +52,7 @@ import com.hippo.ehviewer.client.EhClient;
 import com.hippo.ehviewer.client.EhCookieStore;
 import com.hippo.ehviewer.client.EhHosts;
 import com.hippo.ehviewer.client.EhEngine;
+import com.hippo.ehviewer.client.EhTagDatabase;
 import com.hippo.ehviewer.util.ChineseConverterHelper;
 import com.hippo.ehviewer.client.data.EhNewsDetail;
 import com.hippo.ehviewer.client.data.GalleryDetail;
@@ -61,6 +62,7 @@ import com.hippo.ehviewer.download.DownloadManager;
 import com.hippo.ehviewer.spider.SpiderDen;
 import com.hippo.ehviewer.spider.SpiderInfoRepository;
 import com.hippo.ehviewer.ui.CommonOperations;
+import com.hippo.ehviewer.ui.EhActivity;
 import com.hippo.lib.image.Image;
 //import com.hippo.lib.image.Image1;
 //import com.hippo.lib.image.ImageBitmap;
@@ -417,6 +419,9 @@ public class EhApplication extends RecordingApplication {
     private void initializeDeferredServicesAsync() {
         executorService.execute(() -> {
             try {
+                // 尽早触发标签翻译库加载与后台更新，避免首屏或进程恢复时未就绪
+                EhTagDatabase.update(EhActivity.createLocaleContext(EhApplication.this));
+
                 // 最先预初始化 DownloadManager：十万条下载时构造需数秒，
                 // 必须放在后台线程完成；主线程改用 peekDownloadManager() 非阻塞获取
                 try {

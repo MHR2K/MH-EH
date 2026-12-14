@@ -75,6 +75,13 @@ public final class SubscriptionsScene extends ToolbarScene {
     private ViewTransition mViewTransition;
 
     private EhTagDatabase ehTags;
+    private QuickSearchAdapter mQuickSearchAdapter;
+    private final EhTagDatabase.UpdateListener mTagUpdateListener = db -> {
+        ehTags = db;
+        if (mQuickSearchAdapter != null) {
+            mQuickSearchAdapter.notifyDataSetChanged();
+        }
+    };
 
     private Context context;
 
@@ -122,9 +129,9 @@ public final class SubscriptionsScene extends ToolbarScene {
         dragDropManager.setDraggingItemShadowDrawable(
                 (NinePatchDrawable) context.getResources().getDrawable(R.drawable.shadow_8dp));
 
-        RecyclerView.Adapter adapter = new QuickSearchAdapter();
-        adapter.setHasStableIds(true);
-        adapter = dragDropManager.createWrappedAdapter(adapter); // wrap for dragging
+        mQuickSearchAdapter = new QuickSearchAdapter();
+        mQuickSearchAdapter.setHasStableIds(true);
+        RecyclerView.Adapter adapter = dragDropManager.createWrappedAdapter(mQuickSearchAdapter); // wrap for dragging
 
         final GeneralItemAnimator animator = new DraggableItemAnimator();
         mRecyclerView.setLayoutManager(new LinearLayoutManager(context));
@@ -143,11 +150,14 @@ public final class SubscriptionsScene extends ToolbarScene {
         super.onViewCreated(view, savedInstanceState);
         setTitle(R.string.tag_title);
         setNavigationIcon(R.drawable.v_arrow_left_dark_x24);
+        EhTagDatabase.addUpdateListener(mTagUpdateListener);
     }
 
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        EhTagDatabase.removeUpdateListener(mTagUpdateListener);
+        mQuickSearchAdapter = null;
 
         if (null != mRecyclerView) {
             mRecyclerView.stopScroll();
@@ -178,9 +188,9 @@ public final class SubscriptionsScene extends ToolbarScene {
         dragDropManager.setDraggingItemShadowDrawable(
                 (NinePatchDrawable) context.getResources().getDrawable(R.drawable.shadow_8dp));
 
-        RecyclerView.Adapter adapter = new QuickSearchAdapter();
-        adapter.setHasStableIds(true);
-        adapter = dragDropManager.createWrappedAdapter(adapter); // wrap for dragging
+        mQuickSearchAdapter = new QuickSearchAdapter();
+        mQuickSearchAdapter.setHasStableIds(true);
+        RecyclerView.Adapter adapter = dragDropManager.createWrappedAdapter(mQuickSearchAdapter); // wrap for dragging
 
         final GeneralItemAnimator animator = new DraggableItemAnimator();
         mRecyclerView.setLayoutManager(new LinearLayoutManager(context));
@@ -278,6 +288,9 @@ public final class SubscriptionsScene extends ToolbarScene {
         public void onBindViewHolder(SubscriptionHolder holder, int position) {
             if (userTagList != null) {
                 if (Settings.getShowTagTranslations()){
+                    if (ehTags == null) {
+                        ehTags = EhTagDatabase.getInstance(context);
+                    }
                     holder.label.setText(userTagList.userTags.get(position).getName(ehTags));
                 }else {
                     holder.label.setText(userTagList.userTags.get(position).tagName);

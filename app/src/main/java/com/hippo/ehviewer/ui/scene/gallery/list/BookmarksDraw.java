@@ -32,7 +32,12 @@ public class BookmarksDraw {
     private final Context context;
     private final LayoutInflater inflater;
 
-    private final EhTagDatabase ehTags;
+    private EhTagDatabase ehTags;
+    private boolean lastShowTagTranslations;
+    private final List<QuickSearch> list = new ArrayList<>();
+    private ArrayAdapter<QuickSearch> adapter;
+    private TextView tip;
+    private final EhTagDatabase.UpdateListener tagUpdateListener = db -> reloadData();
 
     private static final String QUICK_SEARCH_DRAW_SCROLL_Y = "QuickSearchDrawScrollY";
     private static final String QUICK_SEARCH_DRAW_SCROLL_POS = "QuickSearchDrawScrollPos";
@@ -56,54 +61,19 @@ public class BookmarksDraw {
         View bookmarksView = inflater.inflate(R.layout.bookmarks_draw, null, false);
 
         Toolbar toolbar = (Toolbar) ViewUtils.$$(bookmarksView, R.id.toolbar);
-        final TextView tip = (TextView) ViewUtils.$$(bookmarksView, R.id.tip);
+        tip = (TextView) ViewUtils.$$(bookmarksView, R.id.tip);
         listView = (ListView) ViewUtils.$$(bookmarksView, R.id.list_view);
 
 
         AssertUtils.assertNotNull(context);
 
         // 先用空列表，避免主线程阻塞
-        final List<QuickSearch> list = new ArrayList<>();
-        final ArrayAdapter<QuickSearch> adapter = new ArrayAdapter<>(context, R.layout.item_simple_list, list);
+        list.clear();
+        adapter = new ArrayAdapter<>(context, R.layout.item_simple_list, list);
         listView.setAdapter(adapter);
+        EhTagDatabase.addUpdateListener(tagUpdateListener);
 
-        // 后台加载数据
-        EhApplication.getExecutorService(context).execute(() -> {
-            List<QuickSearch> quickSearchList = EhDB.getAllQuickSearch();
-            //汉化标签
-            final boolean judge = Settings.getShowTagTranslations();
-            if (judge && !quickSearchList.isEmpty()) {
-                for (int i = 0; i < quickSearchList.size(); i++) {
-                    String name = quickSearchList.get(i).getName();
-                    if (name != null && 2 == name.split(":").length) {
-                        quickSearchList.get(i).setName(TagTranslationUtil.getTagCN(name.split(":"), ehTags));
-                        EhDB.updateQuickSearch(quickSearchList.get(i));
-                    }
-                }
-            } else if (!judge && !quickSearchList.isEmpty()) {
-                for (int i = 0; i < quickSearchList.size(); i++) {
-                    String name = quickSearchList.get(i).getName();
-                    if (null != name && 1 == name.split(":").length) {
-                        quickSearchList.get(i).setName(quickSearchList.get(i).getKeyword());
-                        EhDB.updateQuickSearch(quickSearchList.get(i));
-                    }
-                }
-            }
-
-            listView.post(() -> {
-                list.clear();
-                list.addAll(quickSearchList);
-                adapter.notifyDataSetChanged();
-                if (list.isEmpty()) {
-                    tip.setVisibility(View.VISIBLE);
-                    listView.setVisibility(View.GONE);
-                } else {
-                    tip.setVisibility(View.GONE);
-                    listView.setVisibility(View.VISIBLE);
-                    resume();
-                }
-            });
-        });
+        reloadData();
 
         //快速搜索点击tag事件监听
         listView.setOnItemClickListener((parent, view1, position, id) -> {
@@ -153,12 +123,77 @@ public class BookmarksDraw {
         return bookmarksView;
     }
 
-    public void resume() {
+    private void reloadData() {
+        if (listView == null || adapter == null || tip == null) {
+            return;
+        }
+        final boolean judge = Settings.getShowTagTranslations();
+        lastShowTagTranslations = judge;
+        if (judge) {
+            ehTags = EhTagDatabase.getInstance(context);
+        }
+        final EhTagDatabase currentDb = ehTags;
+
+        // 后台加载数据
+        EhApplication.getExecutorService(context).execute(() -> {
+            List<QuickSearch> quickSearchList = EhDB.getAllQuickSearch();
+            //汉化标签
+            if (judge && currentDb != null && !quickSearchList.isEmpty()) {
+                for (int i = 0; i < quickSearchList.size(); i++) {
+                    String name = quickSearchList.get(i).getName();
+                    if (name != null && 2 == name.split(":").length) {
+                        quickSearchList.get(i).setName(TagTranslationUtil.getTagCN(name.split(":"), currentDb));
+                        EhDB.updateQuickSearch(quickSearchList.get(i));
+                    }
+                }
+            } else if (!judge && !quickSearchList.isEmpty()) {
+                for (int i = 0; i < quickSearchList.size(); i++) {
+                    String name = quickSearchList.get(i).getName();
+                    if (null != name && 1 == name.split(":").length) {
+                        quickSearchList.get(i).setName(quickSearchList.get(i).getKeyword());
+                        EhDB.updateQuickSearch(quickSearchList.get(i));
+                    }
+                }
+            }
+
+            listView.post(() -> {
+                if (adapter == null) {
+                    return;
+                }
+                list.clear();
+                list.addAll(quickSearchList);
+                adapter.notifyDataSetChanged();
+                if (list.isEmpty()) {
+                    tip.setVisibility(View.VISIBLE);
+                    listView.setVisibility(View.GONE);
+                } else {
+                    tip.setVisibility(View.GONE);
+                    listView.setVisibility(View.VISIBLE);
+                    restoreScrollPosition();
+                }
+            });
+        });
+    }
+
+    public void destroy() {
+        EhTagDatabase.removeUpdateListener(tagUpdateListener);
+    }
+
+    private void restoreScrollPosition() {
         Object scrollY = ehApplication.getTempCache(QUICK_SEARCH_DRAW_SCROLL_Y);
         Object pos = ehApplication.getTempCache(QUICK_SEARCH_DRAW_SCROLL_POS);
-        if (scrollY != null && pos != null) {
+        if (scrollY != null && pos != null && listView != null) {
             listView.setSelection((Integer) pos);
         }
+    }
+
+    public void resume() {
+        boolean showTranslations = Settings.getShowTagTranslations();
+        EhTagDatabase currentDb = showTranslations ? EhTagDatabase.getInstance(context) : null;
+        if (lastShowTagTranslations != showTranslations || (showTranslations && currentDb != ehTags)) {
+            reloadData();
+        }
+        restoreScrollPosition();
     }
 
     private class ScrollListener implements AbsListView.OnScrollListener {

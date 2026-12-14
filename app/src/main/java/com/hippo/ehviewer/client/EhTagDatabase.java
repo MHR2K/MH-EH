@@ -17,9 +17,11 @@
 package com.hippo.ehviewer.client;
 
 import android.content.Context;
+import android.os.SystemClock;
 import android.util.Base64;
 import android.util.Pair;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.hippo.ehviewer.Analytics;
@@ -32,6 +34,7 @@ import com.hippo.util.IoThreadPoolExecutor;
 import com.hippo.util.TextUrl;
 import com.hippo.lib.yorozuya.FileUtils;
 import com.hippo.lib.yorozuya.IOUtils;
+import com.hippo.lib.yorozuya.SimpleHandler;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -46,7 +49,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.locks.Lock;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.locks.ReentrantLock;
 
 import okhttp3.Call;
@@ -207,18 +210,63 @@ public class EhTagDatabase {
         PREFIX_TO_NAMESPACE.put("r:", "reclass");
     }
 
+    public interface UpdateListener {
+        void onTagDatabaseUpdated(@Nullable EhTagDatabase db);
+    }
+
+    private static final long RETRY_COOLDOWN_MS = 30_000L;
     private static volatile EhTagDatabase instance;
+    private static volatile long lastUpdateAttemptMs;
     // TODO more lock for different language
-    private static final Lock lock = new ReentrantLock();
+    private static final ReentrantLock lock = new ReentrantLock();
+    private static final CopyOnWriteArraySet<UpdateListener> updateListeners = new CopyOnWriteArraySet<>();
+
+    public static void addUpdateListener(@NonNull UpdateListener listener) {
+        updateListeners.add(listener);
+    }
+
+    public static void removeUpdateListener(@NonNull UpdateListener listener) {
+        updateListeners.remove(listener);
+    }
+
+    private static void notifyUpdateListeners(@Nullable EhTagDatabase db) {
+        if (updateListeners.isEmpty()) {
+            return;
+        }
+        SimpleHandler.getInstance().post(() -> {
+            for (UpdateListener listener : updateListeners) {
+                listener.onTagDatabaseUpdated(db);
+            }
+        });
+    }
 
     @Nullable
-    public static EhTagDatabase getInstance(Context context) {
+    public static EhTagDatabase getInstance(@Nullable Context context) {
+        if (context == null) {
+            return instance;
+        }
         if (isPossible(context)) {
+            EhTagDatabase current = instance;
+            if (current == null) {
+                triggerUpdateIfNeeded(context);
+            }
             return instance;
         } else {
             instance = null;
             return null;
         }
+    }
+
+    private static void triggerUpdateIfNeeded(@NonNull Context context) {
+        if (lock.isLocked()) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long last = lastUpdateAttemptMs;
+        if (last != 0L && now - last < RETRY_COOLDOWN_MS) {
+            return;
+        }
+        update(context);
     }
 
     @Nullable
@@ -338,13 +386,18 @@ public class EhTagDatabase {
         }
     }
 
-    public static void update(Context context) {
+    public static void update(@Nullable Context context) {
+        if (context == null) {
+            return;
+        }
         String[] urls = getMetadata(context);
         if (urls == null || urls.length != 4) {
             // Clear tags if it's not possible
             instance = null;
             return;
         }
+
+        lastUpdateAttemptMs = SystemClock.elapsedRealtime();
 
         String sha1Name = urls[0];
         String sha1Url = urls[1];
@@ -380,6 +433,7 @@ public class EhTagDatabase {
                 if (instance == null && dataFile.exists()) {
                     try (BufferedSource source = Okio.buffer(Okio.source(dataFile))) {
                         instance = new EhTagDatabase(dataName, source);
+                        notifyUpdateListeners(instance);
                     } catch (IOException e) {
                         FileUtils.delete(sha1File);
                         FileUtils.delete(dataFile);
@@ -405,6 +459,7 @@ public class EhTagDatabase {
                 // Save new data
                 File tempDataFile = new File(dir, dataName + ".tmp");
                 if (!save(client, dataUrl, tempDataFile)) {
+                    FileUtils.delete(tempSha1File);
                     FileUtils.delete(tempDataFile);
                     return;
                 }
@@ -425,6 +480,7 @@ public class EhTagDatabase {
                 // Read new EhTagDatabase
                 try (BufferedSource source = Okio.buffer(Okio.source(dataFile))) {
                     instance = new EhTagDatabase(dataName, source);
+                    notifyUpdateListeners(instance);
                 } catch (IOException e) {
                     // Ignore
                 }

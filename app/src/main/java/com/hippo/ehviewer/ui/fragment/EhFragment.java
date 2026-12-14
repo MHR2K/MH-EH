@@ -97,6 +97,9 @@ public class EhFragment extends BasePreferenceFragmentCompat
             if (Boolean.TRUE.equals(newValue)) {
                 EhTagDatabase.update(getActivity());
             }
+            if (getActivity() != null) {
+                getActivity().setResult(Activity.RESULT_OK);
+            }
             return true;
         } else if (Settings.KEY_HISTORY_INFO_SIZE.equals(key)) {
             try{
