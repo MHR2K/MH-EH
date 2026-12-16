@@ -18,20 +18,30 @@ package com.hippo.ehviewer.spider;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.hippo.beerbelly.SimpleDiskCache;
 import com.hippo.ehviewer.client.data.GalleryInfo;
+import com.hippo.streampipe.OutputStreamPipe;
 
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
 public class SpiderInfoRepositoryMappingTest {
+
+    @Rule
+    public TemporaryFolder tempFolder = new TemporaryFolder();
 
     private static final class InMemorySpiderInfoStore implements SpiderInfoStore {
         private final Map<Long, SpiderInfo> rows = new HashMap<>();
@@ -179,5 +189,46 @@ public class SpiderInfoRepositoryMappingTest {
         assertEquals(3, refreshed.pages);
         assertArrayEquals(new int[]{2, 5, 8}, refreshed.originalPages);
         assertNull(refreshed.pendingPages);
+    }
+
+    @Test
+    public void removeRecordDeletesMemoryDbAndDiskCacheWithoutTouchingOtherGids() throws IOException {
+        InMemorySpiderInfoStore store = new InMemorySpiderInfoStore();
+        SpiderInfoRepository repo = new SpiderInfoRepository(store);
+        SimpleDiskCache diskCache = new SimpleDiskCache(tempFolder.newFolder("spider_info_cache"), 1024 * 1024);
+
+        long oldGid = 900010L;
+        SpiderInfo oldInfo = new SpiderInfo();
+        oldInfo.gid = oldGid;
+        oldInfo.token = "old_tok";
+        oldInfo.pages = 10;
+        oldInfo.startPage = 5;
+        oldInfo.pTokenMap = new android.util.SparseArray<>();
+        repo.save(oldInfo, "LOCAL");
+        OutputStreamPipe oldPipe = diskCache.getOutputStreamPipe(Long.toString(oldGid));
+        oldPipe.obtain();
+        try {
+            oldInfo.write(oldPipe.open());
+        } finally {
+            oldPipe.close();
+            oldPipe.release();
+        }
+        assertTrue(diskCache.contain(Long.toString(oldGid)));
+
+        long newGid = 900011L;
+        SpiderInfo newInfo = new SpiderInfo();
+        newInfo.gid = newGid;
+        newInfo.token = "new_tok";
+        newInfo.pages = 12;
+        newInfo.startPage = 5;
+        repo.save(newInfo, "LOCAL");
+
+        repo.removeRecord(oldGid, diskCache);
+
+        assertNull(repo.getFromDbOnly(oldGid));
+        assertNull(store.get(oldGid));
+        assertFalse(diskCache.contain(Long.toString(oldGid)));
+        assertNotNull(repo.getFromDbOnly(newGid));
+        assertEquals(5, repo.getFromDbOnly(newGid).startPage);
     }
 }

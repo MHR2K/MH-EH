@@ -1107,6 +1107,34 @@
     <string name="gallery_update_next">下一步</string>
     <string name="gallery_update_confirm_title">确认更新</string>
     <string name="gallery_update_confirm_message">旧版: gid=%1$d - %2$s [%3$d页]\n\n新版: %4$s\n\n模式: %5$s\n\n%6$s</string>
+    <string name="gallery_update_confirm_old_badge">旧版</string>
+    <string name="gallery_update_confirm_new_badge">新版</string>
+    <string name="gallery_update_confirm_meta_with_pages">GID: %1$d · %2$d 页</string>
+    <string name="gallery_update_confirm_meta_loading">GID: %1$d · 页数获取中…</string>
+    <string name="gallery_update_confirm_meta_no_gid">页数获取中…</string>
+    <string name="gallery_update_confirm_storage_cbz">CBZ</string>
+    <string name="gallery_update_confirm_storage_images">本地图片</string>
+    <string name="gallery_update_confirm_delta_loading">%1$d 页 → 获取中…</string>
+    <string name="gallery_update_confirm_delta_added">%1$d 页 → %2$d 页 (+%3$d)</string>
+    <string name="gallery_update_confirm_delta_fewer">%1$d 页 → %2$d 页 (-%3$d)</string>
+    <string name="gallery_update_confirm_delta_same">%1$d 页 → %2$d 页 (页数相同)</string>
+    <string name="gallery_update_confirm_mode_line">更新模式：%1$s</string>
+    <string name="gallery_update_confirm_pill_reuse">复用 %1$d 页</string>
+    <string name="gallery_update_confirm_pill_download">下载 %1$d 页</string>
+    <string name="gallery_update_confirm_pill_delete">删除 %1$d 页</string>
+    <string name="gallery_update_confirm_impact_back_add">保留前 %1$d 页本地图片，仅下载末尾新增的 %2$d 页。</string>
+    <string name="gallery_update_confirm_impact_back_same">保留全部 %1$d 页本地图片，无需下载新页面。</string>
+    <string name="gallery_update_confirm_impact_back_trim">保留前 %1$d 页本地图片，将删除旧版多余的末尾 %2$d 页。</string>
+    <string name="gallery_update_confirm_impact_front_add">旧版 %1$d 页重编号并后移 %2$d 位，仅下载开头新增的 %2$d 页。</string>
+    <string name="gallery_update_confirm_impact_front_trim">新版页数未增加，保留前 %1$d 页并删除多余 %2$d 页。</string>
+    <string name="gallery_update_confirm_impact_custom">保留旧版第 %1$d-%2$d 页映射到新版第 %3$d-%4$d 页，其余旧页删除、缺页由下载补齐。</string>
+    <string name="gallery_update_confirm_impact_full">将整夹删除旧版目录（共 %1$d 页文件），并重新全量下载新版 %2$d 页。</string>
+    <string name="gallery_update_confirm_impact_full_loading">将整夹删除旧版目录（共 %1$d 页文件），并重新全量下载新版本。</string>
+    <string name="gallery_update_confirm_reading_sync_mapped">阅读进度将同步：第 %1$d 页 → 预计第 %2$d 页（同时复制阅读记录）</string>
+    <string name="gallery_update_confirm_reading_sync_unread">已开启阅读进度同步（当前未读，将复制历史阅读记录至新版）</string>
+    <string name="gallery_update_confirm_reading_sync_off">未开启阅读进度同步（可在下载设置中开启）</string>
+    <string name="gallery_update_previous">上一步</string>
+    <string name="gallery_update_confirm_full_start">确认删除并重下</string>
     <string name="gallery_update_desc_back">保留前 %1$d 页，下载末尾新增页。</string>
     <string name="gallery_update_desc_front">新页添加到开头，重编号已有的 %1$d 页。</string>
     <string name="gallery_update_desc_full">删除旧文件，全部重新下载。</string>
@@ -1277,7 +1305,9 @@
     <string name="gallery_update_progress_fetching">正在获取新版本信息…</string>
     <string name="gallery_update_progress_extracting_cbz">正在解压原 CBZ 文件…</string>
     <string name="gallery_update_progress_processing_pages">正在处理并重编号页面文件…</string>
+    <string name="gallery_update_progress_deleting_old_dir">正在删除旧版本目录…</string>
     <string name="gallery_update_progress_renaming_dir">正在重命名目录并加入下载队列…</string>
+    <string name="gallery_update_progress_queuing_download">正在清理缓存并加入下载队列…</string>
     <string name="gallery_update_error_already_finished">新版本（gid=%1$d）已下载完成，无需从旧版本更新。</string>
     <string name="gallery_update_failed_detail">更新失败：%1$s</string>
 

@@ -8,6 +8,7 @@ import android.util.SparseArray;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 
 import com.hippo.ehviewer.EhApplication;
 import com.hippo.ehviewer.EhDB;
@@ -19,12 +20,14 @@ import com.hippo.ehviewer.client.data.GalleryDetail;
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.client.parser.GalleryPageUrlParser;
 import com.hippo.ehviewer.dao.DownloadInfo;
+import com.hippo.ehviewer.spider.SpiderDen;
 import com.hippo.ehviewer.spider.SpiderInfo;
 import com.hippo.ehviewer.spider.SpiderQueen;
 import com.hippo.ehviewer.stats.StatsManager;
 import com.hippo.ehviewer.ui.scene.gallery.detail.GalleryUpdateDialog;
 import com.hippo.ehviewer.ui.scene.gallery.detail.GalleryUpdateDialog.UpdateRequest;
 import com.hippo.ehviewer.util.CbzUtils;
+import com.hippo.ehviewer.util.NewVersionStore;
 import com.hippo.lib.yorozuya.FileUtils;
 import com.hippo.lib.yorozuya.SimpleHandler;
 import com.hippo.unifile.UniFile;
@@ -189,36 +192,40 @@ public class GalleryUpdater {
                 Log.e(TAG, "Safety check failed: dir='" + currentDirName + "', gid=" + oldInfo.gid);
                 return "Safety check failed: directory '" + currentDirName + "' does not belong to gid " + oldInfo.gid;
             }
-            if (!oldDirname.equals(newDirname)) {
-                UniFile existingNewDir = downloadDir.subFile(newDirname);
-                if (existingNewDir != null && existingNewDir.isDirectory()) {
-                    DownloadInfo existingNewInfo = (downloadManager != null) ? downloadManager.getDownloadInfo(newGid) : null;
-                    boolean isNewFinished = (existingNewInfo != null && existingNewInfo.state == DownloadInfo.STATE_FINISH);
-                    if (isNewFinished) {
-                        Log.e(TAG, "Target dir already exists and finished: " + newDirname);
-                        return "Target directory already exists: " + newDirname + ". Update aborted to prevent data loss.";
-                    } else {
-                        Log.i(TAG, "Cleaning up unfinished existing target dir before renaming: " + newDirname);
-                        existingNewDir.delete();
-                    }
+        }
+        if (!oldDirname.equals(newDirname)) {
+            UniFile existingNewDir = downloadDir.subFile(newDirname);
+            if (existingNewDir != null && existingNewDir.isDirectory()) {
+                DownloadInfo existingNewInfo = (downloadManager != null) ? downloadManager.getDownloadInfo(newGid) : null;
+                boolean isNewFinished = (existingNewInfo != null && existingNewInfo.state == DownloadInfo.STATE_FINISH);
+                if (isNewFinished) {
+                    Log.e(TAG, "Target dir already exists and finished: " + newDirname);
+                    return "Target directory already exists: " + newDirname + ". Update aborted to prevent data loss.";
+                } else {
+                    Log.i(TAG, "Cleaning up unfinished existing target dir before update: " + newDirname);
+                    existingNewDir.delete();
                 }
             }
         }
 
-        // 3. 解压 CBZ（如果有）— 必须在模式处理之前，否则页面文件不可见
-        Log.i(TAG, "Step 3: Checking CBZ in " + oldDirname);
-        if (CbzUtils.isCbzMode(oldDir)) {
-            if (progress != null) {
-                progress.emit(context.getString(R.string.gallery_update_progress_extracting_cbz));
+        // 3. 解压 CBZ（如果有）— 必须在模式处理之前，否则页面文件不可见；全部替换会整夹删除，无需解压
+        if (request.mode != GalleryUpdateDialog.MODE_FULL_REPLACE) {
+            Log.i(TAG, "Step 3: Checking CBZ in " + oldDirname);
+            if (CbzUtils.isCbzMode(oldDir)) {
+                if (progress != null) {
+                    progress.emit(context.getString(R.string.gallery_update_progress_extracting_cbz));
+                }
+                Log.i(TAG, "Extracting CBZ...");
+                if (!CbzUtils.extractCbz(oldDir, true)) {
+                    Log.e(TAG, "Failed to extract CBZ");
+                    return "Failed to extract CBZ file";
+                }
+                Log.i(TAG, "CBZ extracted successfully");
+            } else {
+                Log.i(TAG, "Not CBZ mode, skip extraction");
             }
-            Log.i(TAG, "Extracting CBZ...");
-            if (!CbzUtils.extractCbz(oldDir, true)) {
-                Log.e(TAG, "Failed to extract CBZ");
-                return "Failed to extract CBZ file";
-            }
-            Log.i(TAG, "CBZ extracted successfully");
         } else {
-            Log.i(TAG, "Not CBZ mode, skip extraction");
+            Log.i(TAG, "Step 3: Full replace mode, skip CBZ extraction");
         }
         if (cancelled) return "Cancelled";
 
@@ -237,7 +244,11 @@ public class GalleryUpdater {
 
         // 4. 一次性扫描目录建立页码索引，按模式处理页面文件
         if (progress != null) {
-            progress.emit(context.getString(R.string.gallery_update_progress_processing_pages));
+            progress.emit(context.getString(
+                    request.mode == GalleryUpdateDialog.MODE_FULL_REPLACE
+                            ? R.string.gallery_update_progress_deleting_old_dir
+                            : R.string.gallery_update_progress_processing_pages
+            ));
         }
         Log.i(TAG, "Step 4: Processing mode=" + request.mode);
         Map<Integer, UniFile> pageIndex = (request.mode == GalleryUpdateDialog.MODE_FULL_REPLACE)
@@ -276,14 +287,13 @@ public class GalleryUpdater {
         // ===== 阶段二：重命名目录 =====
 
         // 5. 重命名目录（全部替换模式已删除目录，跳过）
-        if (progress != null) {
-            progress.emit(context.getString(R.string.gallery_update_progress_renaming_dir));
-        }
         if (request.mode != GalleryUpdateDialog.MODE_FULL_REPLACE) {
+            if (progress != null) {
+                progress.emit(context.getString(R.string.gallery_update_progress_renaming_dir));
+            }
+            // 删除旧版本的 .ehviewer、.thumb、ComicInfo.xml、残留 .cbz 及临时文件
+            cleanupOldDirArtifacts(oldDir);
             if (!oldDirname.equals(newDirname)) {
-                // 删除旧版本的 .ehviewer 和 .thumb 文件（下载系统会为新版本重新创建）
-                deleteMetadataFiles(oldDir);
-
                 Log.i(TAG, "Step 5: Renaming directory: " + oldDirname + " -> " + newDirname);
                 if (!oldDir.renameTo(newDirname)) {
                     Log.e(TAG, "Rename failed: " + oldDirname + " -> " + newDirname);
@@ -291,9 +301,11 @@ public class GalleryUpdater {
                 }
             } else {
                 Log.i(TAG, "Step 5: Directory name unchanged, skip rename");
-                deleteMetadataFiles(oldDir);
             }
         } else {
+            if (progress != null) {
+                progress.emit(context.getString(R.string.gallery_update_progress_queuing_download));
+            }
             Log.i(TAG, "Step 5: Full replace mode, skip rename");
         }
         if (cancelled) return "Cancelled";
@@ -319,17 +331,14 @@ public class GalleryUpdater {
                     + ", copiedRecords=" + copiedRecords);
         }
 
-        // 6. 通过 DownloadService 删除旧条目、启动新下载
-        //    与下载列表中点击"启动"按钮使用相同的机制
-        Log.i(TAG, "Step 6: Delete old + start new via DownloadService, old gid=" + oldInfo.gid + " -> new gid=" + newGid);
-        Intent deleteIntent = new Intent(context, DownloadService.class);
-        deleteIntent.setAction(DownloadService.ACTION_DELETE);
-        deleteIntent.putExtra(DownloadService.KEY_GID, oldInfo.gid);
-        context.startService(deleteIntent);
-        com.hippo.ehviewer.util.NewVersionStore.remove(oldInfo.gid);
-
-        // 确保新画廊的目录名映射与 newDirname 保持一致
-        EhDB.putDownloadDirname(newGid, newDirname);
+        // 6. 清理旧版本缓存并通过 DownloadService 原子替换旧条目、启动新下载
+        Log.i(TAG, "Step 6: Cleanup old caches + replace download via DownloadService, old gid=" + oldInfo.gid + " -> new gid=" + newGid);
+        if (oldInfo.gid != newGid) {
+            EhApplication.getSpiderInfoRepository(context).removeRecord(oldInfo.gid, context);
+            SpiderDen.removeAllCacheForGid(oldInfo.gid, Math.max(oldPages, oldInfo.pages));
+            EhDB.putDownloadDirname(newGid, newDirname);
+        }
+        NewVersionStore.remove(oldInfo.gid);
 
         // 构建轻量级 GalleryInfo，避免携带大量 comments/tags/previews 导致 Binder TransactionTooLargeException
         GalleryInfo lightInfo = new GalleryInfo();
@@ -351,31 +360,50 @@ public class GalleryUpdater {
         lightInfo.favoriteSlot = newDetail.favoriteSlot;
         lightInfo.favoriteName = newDetail.favoriteName;
 
-        Intent startIntent = new Intent(context, DownloadService.class);
-        startIntent.setAction(DownloadService.ACTION_START);
-        startIntent.putExtra(DownloadService.KEY_GALLERY_INFO, lightInfo);
-        startIntent.putExtra(DownloadService.KEY_LABEL, oldInfo.label);
-        context.startService(startIntent);
+        Intent replaceIntent = new Intent(context, DownloadService.class);
+        replaceIntent.setAction(DownloadService.ACTION_REPLACE_DOWNLOAD);
+        replaceIntent.putExtra(DownloadService.KEY_OLD_GID, oldInfo.gid);
+        replaceIntent.putExtra(DownloadService.KEY_GALLERY_INFO, lightInfo);
+        replaceIntent.putExtra(DownloadService.KEY_LABEL, oldInfo.label);
+        replaceIntent.putExtra(DownloadService.KEY_DIRNAME, newDirname);
+        ContextCompat.startForegroundService(context, replaceIntent);
 
-        // startService 是异步的，下载任务已加入队列但尚未开始
+        // startForegroundService 是异步的，下载任务已加入队列但尚未开始
         // 返回 null 表示"已入队"，由回调显示相应提示
         Log.i(TAG, "Update queued, new gid=" + newGid);
         return null;
     }
 
     /**
-     * 删除旧版本的元数据文件（.ehviewer 和 .thumb）
-     * 下载系统会为新版本重新创建这些文件
+     * 删除旧目录中的残留元数据与临时文件（.ehviewer、.thumb、ComicInfo.xml、.cbz、.cbz.tmp、__inc_tmp_*）。
      */
-    private void deleteMetadataFiles(UniFile dir) {
-        String[] metadataFiles = {".ehviewer", ".thumb"};
-        for (String name : metadataFiles) {
-            UniFile f = dir.findFile(name);
-            if (f != null && f.isFile()) {
+    void cleanupOldDirArtifacts(@Nullable UniFile dir) {
+        if (dir == null || !dir.isDirectory()) {
+            return;
+        }
+        UniFile[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (UniFile f : files) {
+            if (f == null || !f.isFile()) {
+                continue;
+            }
+            String name = f.getName();
+            if (name == null) {
+                continue;
+            }
+            String lower = name.toLowerCase(Locale.US);
+            if (".ehviewer".equals(lower)
+                    || ".thumb".equals(lower)
+                    || "comicinfo.xml".equals(lower)
+                    || lower.endsWith(".cbz")
+                    || lower.endsWith(".cbz.tmp")
+                    || lower.startsWith("__inc_tmp_")) {
                 if (f.delete()) {
-                    Log.i(TAG, "Deleted old metadata: " + name);
+                    Log.i(TAG, "Deleted residual file: " + name);
                 } else {
-                    Log.w(TAG, "Failed to delete old metadata: " + name);
+                    Log.w(TAG, "Failed to delete residual file: " + name);
                 }
             }
         }
@@ -385,6 +413,15 @@ public class GalleryUpdater {
      * 读取旧版本的阅读进度（合并 .ehviewer、缓存与数据库中的最大值）。
      */
     private int readOldStartPage(@NonNull DownloadInfo oldInfo, @Nullable UniFile oldDir) {
+        return readOldStartPage(context, oldInfo, oldDir);
+    }
+
+    /**
+     * 读取旧版本的阅读进度（合并 .ehviewer、缓存与数据库中的最大值）。
+     */
+    public static int readOldStartPage(@NonNull Context context,
+                                       @NonNull GalleryInfo oldInfo,
+                                       @Nullable UniFile oldDir) {
         int startPage = Math.max(0, SpiderQueen.findStartPage(context, oldInfo));
         if (oldDir != null && oldDir.isDirectory()) {
             try {
@@ -406,7 +443,7 @@ public class GalleryUpdater {
      * 根据更新模式将旧版本的 0-based 阅读进度映射到新版本页码。
      * 注意：oldStartPage == 0 表示未读，所有模式下均保持为 0，不做偏移。
      */
-    static int mapStartPage(int oldStartPage, int oldPages, int newPages, @NonNull UpdateRequest request) {
+    public static int mapStartPage(int oldStartPage, int oldPages, int newPages, @NonNull UpdateRequest request) {
         if (oldStartPage <= 0 || newPages <= 0) {
             return 0;
         }
@@ -553,7 +590,7 @@ public class GalleryUpdater {
      * 一次性扫描目录，建立「1-based 页码 -> 页面文件」的内存索引，避免在 SAF 存储上反复调用 findFile。
      */
     @NonNull
-    private Map<Integer, UniFile> buildPageFileIndex(@Nullable UniFile dir) {
+    Map<Integer, UniFile> buildPageFileIndex(@Nullable UniFile dir) {
         Map<Integer, UniFile> index = new HashMap<>();
         if (dir == null || !dir.isDirectory()) {
             return index;
@@ -626,9 +663,9 @@ public class GalleryUpdater {
     /**
      * 更新后方：前N页相同，只需下载新增的后几页
      */
-    private boolean handleUpdateBack(Map<Integer, UniFile> pageIndex, int oldPages, int newPages) {
+    boolean handleUpdateBack(Map<Integer, UniFile> pageIndex, int oldPages, int newPages) {
         Log.i(TAG, "Update back: old=" + oldPages + " pages, new=" + newPages + " pages");
-        if (oldPages > newPages) {
+        if (newPages > 0) {
             for (Map.Entry<Integer, UniFile> entry : new ArrayList<>(pageIndex.entrySet())) {
                 if (cancelled) return false;
                 if (entry.getKey() > newPages) {
@@ -642,9 +679,17 @@ public class GalleryUpdater {
     /**
      * 更新前方：新版前面多了页，需要重编号已有的旧页
      */
-    private boolean handleUpdateFront(Map<Integer, UniFile> pageIndex, int oldPages, int newPages) {
+    boolean handleUpdateFront(Map<Integer, UniFile> pageIndex, int oldPages, int newPages) {
         int addedPages = newPages - oldPages;
         if (addedPages <= 0) {
+            if (newPages > 0) {
+                for (Map.Entry<Integer, UniFile> entry : new ArrayList<>(pageIndex.entrySet())) {
+                    if (cancelled) return false;
+                    if (entry.getKey() > newPages) {
+                        deleteIndexedPageFile(pageIndex, entry.getKey());
+                    }
+                }
+            }
             return true;
         }
         Log.i(TAG, "Update front: " + addedPages + " pages added, renumbering " + oldPages + " old pages");
@@ -654,6 +699,14 @@ public class GalleryUpdater {
             if (!pageIndex.containsKey(i)) {
                 Log.e(TAG, "Pre-check failed: page " + i + " not found");
                 return false;
+            }
+        }
+
+        // 删除超过旧版页数的残留页，避免与重命名后的新页码冲突
+        for (Map.Entry<Integer, UniFile> entry : new ArrayList<>(pageIndex.entrySet())) {
+            if (cancelled) return false;
+            if (entry.getKey() > oldPages) {
+                deleteIndexedPageFile(pageIndex, entry.getKey());
             }
         }
 

@@ -1207,6 +1207,10 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
     }
 
     public void deleteDownload(long gid) {
+        deleteDownload(gid, true);
+    }
+
+    public void deleteDownload(long gid, boolean cacheDeletedInfo) {
         DownloadInfo info = mAllInfoMap.get(gid);
         int oldState = info != null ? info.state : DownloadInfo.STATE_NONE;
         stopDownloadInternal(gid);
@@ -1217,8 +1221,13 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
         mPendingSelectedPages.remove(gid);
         if (info != null) {
             GalleryLogManager.getInstance(mContext).logItemDelete(info.gid, info.title, oldState, "从下载列表移除");
-            // Cache info before deletion so user edits survive remove+re-add
-            mDeletedInfoCache.put(info.gid, info);
+            // Cache info before deletion so user edits survive remove+re-add;
+            // skip during gallery version replacement to avoid leaking or overwriting new metadata.
+            if (cacheDeletedInfo) {
+                mDeletedInfoCache.put(info.gid, info);
+            } else {
+                mDeletedInfoCache.remove(info.gid);
+            }
 
             // Remove from DB
             EhDB.removeDownloadInfo(info.gid);

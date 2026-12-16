@@ -204,12 +204,25 @@ public class SpiderInfoRepository {
     }
 
     /**
+     * Delete spider info from memory cache, DB, and SimpleDiskCache without touching local/SMB files.
+     */
+    public void removeRecord(long gid, @NonNull Context context) {
+        removeRecord(gid, com.hippo.ehviewer.EhApplication.getSpiderInfoCache(context));
+    }
+
+    void removeRecord(long gid, @Nullable com.hippo.beerbelly.SimpleDiskCache spiderInfoCache) {
+        memoryCache.remove(gid);
+        database.delete(gid);
+        if (spiderInfoCache != null) {
+            spiderInfoCache.remove(Long.toString(gid));
+        }
+    }
+
+    /**
      * Delete spider info from all layers: memory cache, DB, SimpleDiskCache, and local .ehviewer file.
      */
     public void delete(long gid, @NonNull Context context) {
-        memoryCache.remove(gid);
-        database.delete(gid);
-        com.hippo.ehviewer.EhApplication.getSpiderInfoCache(context).remove(Long.toString(gid));
+        removeRecord(gid, context);
         // Also reset local .ehviewer file so progress doesn't come back on reload
         resetLocalFile(gid);
     }

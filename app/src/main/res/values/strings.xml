@@ -1235,6 +1235,34 @@
     <string name="gallery_update_next">Next</string>
     <string name="gallery_update_confirm_title">Confirm update</string>
     <string name="gallery_update_confirm_message">Old version: gid=%1$d - %2$s [%3$d pages]\nNew version: %4$s\nMode: %5$s\n%6$s</string>
+    <string name="gallery_update_confirm_old_badge">Old</string>
+    <string name="gallery_update_confirm_new_badge">New</string>
+    <string name="gallery_update_confirm_meta_with_pages">GID: %1$d · %2$d pages</string>
+    <string name="gallery_update_confirm_meta_loading">GID: %1$d · Loading pages…</string>
+    <string name="gallery_update_confirm_meta_no_gid">Loading pages…</string>
+    <string name="gallery_update_confirm_storage_cbz">CBZ</string>
+    <string name="gallery_update_confirm_storage_images">Local images</string>
+    <string name="gallery_update_confirm_delta_loading">%1$d pages → Loading…</string>
+    <string name="gallery_update_confirm_delta_added">%1$d pages → %2$d pages (+%3$d)</string>
+    <string name="gallery_update_confirm_delta_fewer">%1$d pages → %2$d pages (-%3$d)</string>
+    <string name="gallery_update_confirm_delta_same">%1$d pages → %2$d pages (same)</string>
+    <string name="gallery_update_confirm_mode_line">Mode: %1$s</string>
+    <string name="gallery_update_confirm_pill_reuse">Reuse %1$d</string>
+    <string name="gallery_update_confirm_pill_download">Download %1$d</string>
+    <string name="gallery_update_confirm_pill_delete">Delete %1$d</string>
+    <string name="gallery_update_confirm_impact_back_add">Keep first %1$d local pages and download %2$d new pages at the end.</string>
+    <string name="gallery_update_confirm_impact_back_same">Keep all %1$d local pages; no new pages to download.</string>
+    <string name="gallery_update_confirm_impact_back_trim">Keep first %1$d local pages and delete %2$d excess trailing pages.</string>
+    <string name="gallery_update_confirm_impact_front_add">Renumber existing %1$d pages (+%2$d shift) and download %2$d new leading pages.</string>
+    <string name="gallery_update_confirm_impact_front_trim">New version is not longer; keep %1$d pages and delete %2$d excess pages.</string>
+    <string name="gallery_update_confirm_impact_custom">Map old pages %1$d-%2$d to new pages %3$d-%4$d; delete other old pages and download missing ones.</string>
+    <string name="gallery_update_confirm_impact_full">Delete the entire old folder (%1$d pages) and re-download all %2$d pages of the new version.</string>
+    <string name="gallery_update_confirm_impact_full_loading">Delete the entire old folder (%1$d pages) and re-download the entire new version.</string>
+    <string name="gallery_update_confirm_reading_sync_mapped">Reading progress sync: p.%1$d → p.%2$d (and copy reading logs)</string>
+    <string name="gallery_update_confirm_reading_sync_unread">Reading sync enabled (unread; historical reading logs will be copied)</string>
+    <string name="gallery_update_confirm_reading_sync_off">Reading sync disabled (can be enabled in Download settings)</string>
+    <string name="gallery_update_previous">Back</string>
+    <string name="gallery_update_confirm_full_start">Delete &amp; re-download</string>
     <string name="gallery_update_desc_back">Keep the first %1$d pages, download new pages at the end.</string>
     <string name="gallery_update_desc_front">New pages added at the beginning, renumber existing %1$d pages.</string>
     <string name="gallery_update_desc_full">Delete old files and re-download everything.</string>
@@ -1295,7 +1323,9 @@
     <string name="gallery_update_progress_fetching">Fetching new version info…</string>
     <string name="gallery_update_progress_extracting_cbz">Extracting original CBZ archive…</string>
     <string name="gallery_update_progress_processing_pages">Processing and renumbering page files…</string>
+    <string name="gallery_update_progress_deleting_old_dir">Deleting old gallery directory…</string>
     <string name="gallery_update_progress_renaming_dir">Renaming directory and queuing download…</string>
+    <string name="gallery_update_progress_queuing_download">Cleaning up cache and queuing download…</string>
     <string name="gallery_update_error_already_finished">New version (gid=%1$d) is already downloaded.</string>
     <string name="gallery_update_failed_detail">Update failed: %1$s</string>
     <string name="loading_db_file">Data Loading …</string>

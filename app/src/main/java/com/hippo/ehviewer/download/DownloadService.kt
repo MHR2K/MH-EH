@@ -39,6 +39,7 @@ import androidx.annotation.IntDef
 import androidx.core.app.NotificationCompat
 import androidx.core.os.BuildCompat
 import com.hippo.ehviewer.EhApplication
+import com.hippo.ehviewer.EhDB
 import com.hippo.ehviewer.R
 import com.hippo.ehviewer.client.EhUtils
 import com.hippo.ehviewer.client.data.GalleryInfo
@@ -72,6 +73,7 @@ class DownloadService : Service(), DownloadManager.DownloadListener {
     private var mConnectivityManager: ConnectivityManager? = null
 
     private var CHANNEL_ID: String? = null
+    private var mLastStartId: Int = -1
 
     private val downloadsSceneClass = "com.hippo.ehviewer.ui.scene.download.DownloadsScene"
     private val downloadsSceneKeyAction = "action"
@@ -149,6 +151,7 @@ class DownloadService : Service(), DownloadManager.DownloadListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        mLastStartId = startId
         ensureEnteredForeground()
         try {
             if (intent != null) {
@@ -283,6 +286,32 @@ class DownloadService : Service(), DownloadManager.DownloadListener {
                             }
                         }
                         mDownloadManager!!.startDownload(gi, label, selectedPages, endPage)
+                    }
+                }
+            }
+
+            ACTION_REPLACE_DOWNLOAD -> {
+                intent?.let { i ->
+                    val oldGid = i.getLongExtra(KEY_OLD_GID, -1)
+                    val gi = if (BuildCompat.isAtLeastT()) {
+                        i.getParcelableExtra(KEY_GALLERY_INFO, GalleryInfo::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        i.getParcelableExtra<GalleryInfo>(KEY_GALLERY_INFO)
+                    }
+                    val label = i.getStringExtra(KEY_LABEL)
+                    val dirname = i.getStringExtra(KEY_DIRNAME)
+                    val dm = mDownloadManager
+                    if (dm != null) {
+                        if (oldGid != -1L) {
+                            dm.deleteDownload(oldGid, false)
+                        }
+                        if (gi != null) {
+                            if (!dirname.isNullOrEmpty()) {
+                                EhDB.putDownloadDirname(gi.gid, dirname)
+                            }
+                            dm.startDownload(gi, label)
+                        }
                     }
                 }
             }
@@ -597,6 +626,7 @@ class DownloadService : Service(), DownloadManager.DownloadListener {
     private fun checkStopSelf() {
         if (mDownloadManager == null || mDownloadManager!!.isIdle) {
             mDownloadingDelay?.cancel()
+            mDownloadingDelay?.resetForegroundState()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
             } else {
@@ -604,7 +634,11 @@ class DownloadService : Service(), DownloadManager.DownloadListener {
                 stopForeground(true)
             }
             releaseWakeLock()
-            stopSelf()
+            if (mLastStartId != -1) {
+                stopSelf(mLastStartId)
+            } else {
+                stopSelf()
+            }
         }
     }
     
@@ -756,7 +790,12 @@ class DownloadService : Service(), DownloadManager.DownloadListener {
         fun release() {
             SimpleHandler.getInstance().removeCallbacks(this)
             mPosted = false
+            mHasStartedForeground = false
             mService = null
+        }
+
+        fun resetForegroundState() {
+            mHasStartedForeground = false
         }
 
         fun show() {
@@ -857,11 +896,14 @@ class DownloadService : Service(), DownloadManager.DownloadListener {
         const val ACTION_FAIL_ALL: String = "fail_all"
         const val ACTION_DELETE: String = "delete"
         const val ACTION_DELETE_RANGE: String = "delete_range"
+        const val ACTION_REPLACE_DOWNLOAD: String = "replace_download"
         const val ACTION_CLEAR: String = "clear"
 
         const val KEY_GALLERY_INFO: String = "gallery_info"
         const val KEY_LABEL: String = "label"
         const val KEY_GID: String = "gid"
+        const val KEY_OLD_GID: String = "old_gid"
+        const val KEY_DIRNAME: String = "dirname"
         const val KEY_GID_LIST: String = "gid_list"
         const val KEY_END_PAGE: String = "end_page"
         const val KEY_SELECTED_PAGES: String = "selected_pages"

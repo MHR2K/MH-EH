@@ -18,6 +18,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.RadioGroup;
 import android.widget.TextView;
@@ -28,6 +29,7 @@ import androidx.annotation.Nullable;
 import com.hippo.android.resource.AttrResources;
 import com.hippo.ehviewer.EhApplication;
 import com.hippo.ehviewer.R;
+import com.hippo.ehviewer.Settings;
 import com.hippo.ehviewer.client.EhEngine;
 import com.hippo.ehviewer.client.EhUrl;
 import com.hippo.ehviewer.client.EhUtils;
@@ -37,6 +39,7 @@ import com.hippo.ehviewer.client.data.NewVersion;
 import com.hippo.ehviewer.client.parser.GalleryDetailUrlParser;
 import com.hippo.ehviewer.dao.DownloadInfo;
 import com.hippo.ehviewer.download.DownloadManager;
+import com.hippo.ehviewer.download.GalleryUpdater;
 import com.hippo.ehviewer.smb.SmbStorageTracker;
 import com.hippo.ehviewer.spider.SpiderDen;
 import com.hippo.ehviewer.spider.SpiderInfo;
@@ -47,6 +50,7 @@ import com.hippo.ehviewer.ui.scene.download.part.StorageDetector;
 import com.hippo.ehviewer.util.CbzUtils;
 import com.hippo.scene.Announcer;
 import com.hippo.unifile.UniFile;
+import com.hippo.util.IoThreadPoolExecutor;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -106,7 +110,7 @@ public class GalleryUpdateDialog {
         @Nullable
         final DownloadInfo targetOldInfo;
         @Nullable
-        final GalleryDetail newDetail;
+        GalleryDetail newDetail;
         final int selectedMode;
         final String oldStartText;
         final String oldEndText;
@@ -836,8 +840,19 @@ public class GalleryUpdateDialog {
                             return;
                         }
                     }
+                    PendingModeDialogState backState = new PendingModeDialogState(
+                            targetOldDetail,
+                            newVersion,
+                            resolvedOldInfo,
+                            loadedNewDetail[0],
+                            mode,
+                            etOldStart.getText().toString(),
+                            etOldEnd.getText().toString(),
+                            etNewStart.getText().toString(),
+                            etNewEnd.getText().toString()
+                    );
                     dialog.dismiss();
-                    showConfirmDialog(request, targetOldDetail);
+                    showConfirmDialog(request, targetOldDetail, backState);
                 });
         currentDialog = builder.create();
         currentDialog.show();
@@ -891,10 +906,82 @@ public class GalleryUpdateDialog {
         showUpdateModeDialog(state.targetOldDetail, state.newVersion, state.targetOldInfo, state.newDetail, state);
     }
 
+    static final class UpdateImpactSummary {
+        final int reuseCount;
+        final int downloadCount;
+        final int deleteCount;
+        final boolean isDestructive;
+
+        UpdateImpactSummary(int reuseCount, int downloadCount, int deleteCount, boolean isDestructive) {
+            this.reuseCount = reuseCount;
+            this.downloadCount = downloadCount;
+            this.deleteCount = deleteCount;
+            this.isDestructive = isDestructive;
+        }
+    }
+
+    @NonNull
+    static UpdateImpactSummary computeUpdateImpact(@NonNull UpdateRequest request, int oldPages, int newPages) {
+        int safeOld = Math.max(0, oldPages);
+        switch (request.mode) {
+            case MODE_UPDATE_BACK:
+                if (newPages <= 0) {
+                    return new UpdateImpactSummary(-1, -1, -1, false);
+                }
+                return new UpdateImpactSummary(
+                        Math.min(safeOld, newPages),
+                        Math.max(0, newPages - safeOld),
+                        Math.max(0, safeOld - newPages),
+                        false
+                );
+
+            case MODE_UPDATE_FRONT:
+                if (newPages <= 0) {
+                    return new UpdateImpactSummary(-1, -1, -1, false);
+                }
+                if (newPages > safeOld) {
+                    return new UpdateImpactSummary(safeOld, newPages - safeOld, 0, false);
+                }
+                return new UpdateImpactSummary(
+                        newPages,
+                        0,
+                        Math.max(0, safeOld - newPages),
+                        false
+                );
+
+            case MODE_CUSTOM: {
+                int kept = Math.max(0, request.customOldEnd - request.customOldStart + 1);
+                int del = Math.max(0, safeOld - kept);
+                int down = newPages > 0 ? Math.max(0, newPages - kept) : -1;
+                return new UpdateImpactSummary(kept, down, del, false);
+            }
+
+            case MODE_SMART_INCREMENTAL: {
+                int reuse = request.smartPageMapping != null ? request.smartPageMapping.size() : 0;
+                int del = Math.max(0, safeOld - reuse);
+                int totalNew = newPages > 0 ? newPages : Math.max(0, request.smartNewTotalPages);
+                int down = totalNew > 0 ? Math.max(0, totalNew - reuse) : -1;
+                return new UpdateImpactSummary(reuse, down, del, false);
+            }
+
+            case MODE_FULL_REPLACE:
+                return new UpdateImpactSummary(0, newPages > 0 ? newPages : -1, safeOld, true);
+
+            default:
+                return new UpdateImpactSummary(-1, -1, -1, false);
+        }
+    }
+
     /**
      * 显示预览确认对话框
      */
     private void showConfirmDialog(UpdateRequest request, GalleryDetail oldDetail) {
+        showConfirmDialog(request, oldDetail, null);
+    }
+
+    private void showConfirmDialog(@NonNull UpdateRequest request,
+                                   @Nullable GalleryDetail oldDetail,
+                                   @Nullable PendingModeDialogState backState) {
         if (currentDialog != null) {
             currentDialog.dismiss();
         }
@@ -903,53 +990,278 @@ public class GalleryUpdateDialog {
             oldDetail.pages = request.targetOldInfo.pages;
         }
 
-        int oldPages = oldDetail.pages;
-        String modeName = getModeName(request.mode);
-        String desc = buildUpdateDescription(request, oldPages);
+        final int oldPages = Math.max(0, oldDetail.pages);
+        final boolean isDarkTheme = !AttrResources.getAttrBoolean(context, androidx.appcompat.R.attr.isLightTheme);
+        final boolean isFullReplace = request.mode == MODE_FULL_REPLACE;
 
-        String message = context.getString(R.string.gallery_update_confirm_message,
-                oldDetail.gid, EhUtils.getSuitableTitle(oldDetail), oldPages,
-                request.newVersion.versionName, modeName, desc);
+        View view = LayoutInflater.from(context).inflate(R.layout.dialog_gallery_update_confirm, null);
+        TextView tvOldMeta = view.findViewById(R.id.tv_confirm_old_meta);
+        TextView tvStorageBadge = view.findViewById(R.id.tv_confirm_storage_badge);
+        TextView tvOldTitle = view.findViewById(R.id.tv_confirm_old_title);
+        TextView tvPageDelta = view.findViewById(R.id.tv_confirm_page_delta);
+        TextView tvNewMeta = view.findViewById(R.id.tv_confirm_new_meta);
+        TextView tvNewTitle = view.findViewById(R.id.tv_confirm_new_title);
+        View layoutImpact = view.findViewById(R.id.layout_confirm_impact);
+        TextView tvMode = view.findViewById(R.id.tv_confirm_mode);
+        TextView tvImpactDesc = view.findViewById(R.id.tv_confirm_impact_desc);
+        View layoutCounts = view.findViewById(R.id.layout_confirm_counts);
+        TextView tvCountReuse = view.findViewById(R.id.tv_confirm_count_reuse);
+        TextView tvCountDownload = view.findViewById(R.id.tv_confirm_count_download);
+        TextView tvCountDelete = view.findViewById(R.id.tv_confirm_count_delete);
+        TextView tvReadingSync = view.findViewById(R.id.tv_confirm_reading_sync);
+        TextView tvCbzNotice = view.findViewById(R.id.tv_confirm_cbz_notice);
 
-        GalleryInfo infoForDir = request.targetOldInfo != null ? request.targetOldInfo : oldDetail;
-        UniFile oldDir = SpiderDen.getGalleryDownloadDir(infoForDir);
-        if (oldDir != null && CbzUtils.isCbzMode(oldDir)) {
-            message = message + "\n\n" + context.getString(R.string.gallery_update_cbz_notice);
+        tvOldMeta.setText(context.getString(R.string.gallery_update_confirm_meta_with_pages, oldDetail.gid, oldPages));
+        tvOldTitle.setText(EhUtils.getSuitableTitle(oldDetail));
+
+        final long parsedNewGid;
+        GalleryDetailUrlParser.Result parsedNew = request.newVersion != null && request.newVersion.versionUrl != null
+                ? GalleryDetailUrlParser.parse(request.newVersion.versionUrl, false)
+                : null;
+        if (parsedNew != null && parsedNew.gid > 0) {
+            parsedNewGid = parsedNew.gid;
+        } else if (request.cachedNewDetail != null && request.cachedNewDetail.gid > 0) {
+            parsedNewGid = request.cachedNewDetail.gid;
+        } else {
+            parsedNewGid = -1L;
         }
+
+        final int warningTextColor = isDarkTheme ? 0xFFFFB74D : 0xFFE65100;
+        final int dangerTextColor = isDarkTheme ? 0xFFEF5350 : 0xFFD32F2F;
+        final int primaryAccentColor = AttrResources.getAttrColor(context, androidx.appcompat.R.attr.colorPrimary);
+        final int secondaryTextColor = AttrResources.getAttrColor(context, android.R.attr.textColorSecondary);
+
+        if (isFullReplace) {
+            layoutImpact.setBackgroundResource(R.drawable.bg_update_confirm_warning);
+            tvMode.setTextColor(dangerTextColor);
+        }
+        tvMode.setText(context.getString(R.string.gallery_update_confirm_mode_line, getModeName(request.mode)));
+        tvCbzNotice.setTextColor(warningTextColor);
+
+        final int[] resolvedOldStartPage = new int[]{ -1 };
+
+        Runnable refreshDynamicViews = () -> {
+            GalleryDetail newDetail = request.cachedNewDetail;
+            int newPages = (newDetail != null && newDetail.pages > 0) ? newDetail.pages
+                    : (request.mode == MODE_SMART_INCREMENTAL && request.smartNewTotalPages > 0 ? request.smartNewTotalPages : 0);
+            long displayNewGid = (newDetail != null && newDetail.gid > 0) ? newDetail.gid : parsedNewGid;
+
+            // 1. 新版卡片与页数对比条
+            if (newPages > 0) {
+                if (displayNewGid > 0) {
+                    tvNewMeta.setText(context.getString(R.string.gallery_update_confirm_meta_with_pages, displayNewGid, newPages));
+                } else {
+                    tvNewMeta.setText(context.getString(R.string.gallery_update_new_version_label, newPages));
+                }
+                if (newPages > oldPages) {
+                    tvPageDelta.setText(context.getString(R.string.gallery_update_confirm_delta_added, oldPages, newPages, newPages - oldPages));
+                    tvPageDelta.setTextColor(primaryAccentColor);
+                } else if (newPages < oldPages) {
+                    tvPageDelta.setText(context.getString(R.string.gallery_update_confirm_delta_fewer, oldPages, newPages, oldPages - newPages));
+                    tvPageDelta.setTextColor(warningTextColor);
+                } else {
+                    tvPageDelta.setText(context.getString(R.string.gallery_update_confirm_delta_same, oldPages, newPages));
+                    tvPageDelta.setTextColor(secondaryTextColor);
+                }
+            } else {
+                if (displayNewGid > 0) {
+                    tvNewMeta.setText(context.getString(R.string.gallery_update_confirm_meta_loading, displayNewGid));
+                } else {
+                    tvNewMeta.setText(R.string.gallery_update_confirm_meta_no_gid);
+                }
+                tvPageDelta.setText(context.getString(R.string.gallery_update_confirm_delta_loading, oldPages));
+                tvPageDelta.setTextColor(secondaryTextColor);
+            }
+            String newTitleText = newDetail != null ? EhUtils.getSuitableTitle(newDetail)
+                    : (request.newVersion != null ? request.newVersion.versionName : "");
+            tvNewTitle.setText(newTitleText);
+
+            // 2. 模式量化影响摘要
+            UpdateImpactSummary impact = computeUpdateImpact(request, oldPages, newPages);
+            tvImpactDesc.setText(buildConfirmImpactText(request, oldPages, newPages, impact));
+            if (isFullReplace) {
+                tvImpactDesc.setTextColor(dangerTextColor);
+            } else if (newPages > 0 && newPages < oldPages && impact.deleteCount > 0) {
+                tvImpactDesc.setTextColor(warningTextColor);
+            } else {
+                tvImpactDesc.setTextColor(secondaryTextColor);
+            }
+
+            boolean showReuse = impact.reuseCount >= 0 && !isFullReplace;
+            boolean showDownload = impact.downloadCount >= 0;
+            boolean showDelete = impact.deleteCount > 0;
+            if (showReuse || showDownload || showDelete) {
+                layoutCounts.setVisibility(View.VISIBLE);
+                if (showReuse) {
+                    tvCountReuse.setVisibility(View.VISIBLE);
+                    tvCountReuse.setText(context.getString(R.string.gallery_update_confirm_pill_reuse, impact.reuseCount));
+                    tvCountReuse.setTextColor(isDarkTheme ? 0xFF4DB6AC : 0xFF00796B);
+                } else {
+                    tvCountReuse.setVisibility(View.GONE);
+                }
+                if (showDownload) {
+                    tvCountDownload.setVisibility(View.VISIBLE);
+                    tvCountDownload.setText(context.getString(R.string.gallery_update_confirm_pill_download, impact.downloadCount));
+                    tvCountDownload.setTextColor(secondaryTextColor);
+                } else {
+                    tvCountDownload.setVisibility(View.GONE);
+                }
+                if (showDelete) {
+                    tvCountDelete.setVisibility(View.VISIBLE);
+                    tvCountDelete.setText(context.getString(R.string.gallery_update_confirm_pill_delete, impact.deleteCount));
+                    tvCountDelete.setTextColor(dangerTextColor);
+                } else {
+                    tvCountDelete.setVisibility(View.GONE);
+                }
+            } else {
+                layoutCounts.setVisibility(View.GONE);
+            }
+
+            // 3. 阅读进度同步状态
+            if (!Settings.getSyncReadingOnUpdate()) {
+                tvReadingSync.setText(R.string.gallery_update_confirm_reading_sync_off);
+            } else if (resolvedOldStartPage[0] > 0) {
+                int targetPages = newPages > 0 ? newPages : Math.max(oldPages, resolvedOldStartPage[0] + 1);
+                int mapped = GalleryUpdater.mapStartPage(resolvedOldStartPage[0], oldPages, targetPages, request);
+                tvReadingSync.setText(context.getString(
+                        R.string.gallery_update_confirm_reading_sync_mapped,
+                        resolvedOldStartPage[0] + 1,
+                        mapped + 1
+                ));
+            } else if (resolvedOldStartPage[0] == 0) {
+                tvReadingSync.setText(R.string.gallery_update_confirm_reading_sync_unread);
+            } else {
+                tvReadingSync.setText(R.string.gallery_update_confirm_reading_sync_unread);
+            }
+        };
+
+        refreshDynamicViews.run();
 
         AlertDialog.Builder builder = new AlertDialog.Builder(context);
         builder.setTitle(R.string.gallery_update_confirm_title)
-                .setMessage(message)
+                .setView(view)
                 .setNegativeButton(R.string.cancel, (dialog, which) -> dialog.dismiss())
-                .setPositiveButton(R.string.gallery_update_start, (dialog, which) -> {
+                .setPositiveButton(isFullReplace ? R.string.gallery_update_confirm_full_start : R.string.gallery_update_start, (dialog, which) -> {
                     dialog.dismiss();
                     if (updateConfirmListener != null) {
                         updateConfirmListener.onUpdateConfirm(request);
                     }
                 });
-        currentDialog = builder.create();
-        currentDialog.show();
+
+        if (backState != null) {
+            builder.setNeutralButton(R.string.gallery_update_previous, (dialog, which) -> {
+                dialog.dismiss();
+                showUpdateModeDialog(
+                        backState.targetOldDetail,
+                        backState.newVersion,
+                        backState.targetOldInfo,
+                        backState.newDetail,
+                        backState
+                );
+            });
+        }
+
+        final AlertDialog dialog = builder.create();
+        dialog.setOnShowListener(d -> {
+            if (isFullReplace) {
+                Button posBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                if (posBtn != null) {
+                    posBtn.setTextColor(dangerTextColor);
+                }
+            }
+        });
+        currentDialog = dialog;
+        dialog.show();
+
+        // 后台补充检查本地存储形式（CBZ/图片）、旧版阅读进度，以及按需补拉新版页数
+        final GalleryInfo infoForDir = request.targetOldInfo != null ? request.targetOldInfo : oldDetail;
+        final boolean needSyncReading = Settings.getSyncReadingOnUpdate();
+        final Context appCtx = context.getApplicationContext();
+        IoThreadPoolExecutor.getInstance().execute(() -> {
+            UniFile oldDir = SpiderDen.getGalleryDownloadDir(infoForDir);
+            final boolean isCbz = oldDir != null && CbzUtils.isCbzMode(oldDir);
+            final int oldStart = needSyncReading ? GalleryUpdater.readOldStartPage(appCtx, infoForDir, oldDir) : 0;
+            view.post(() -> {
+                if (currentDialog != dialog || !dialog.isShowing()) {
+                    return;
+                }
+                if (oldDir != null && oldDir.isDirectory()) {
+                    tvStorageBadge.setVisibility(View.VISIBLE);
+                    tvStorageBadge.setText(isCbz ? R.string.gallery_update_confirm_storage_cbz : R.string.gallery_update_confirm_storage_images);
+                }
+                tvCbzNotice.setVisibility((!isFullReplace && isCbz) ? View.VISIBLE : View.GONE);
+                resolvedOldStartPage[0] = oldStart;
+                refreshDynamicViews.run();
+            });
+        });
+
+        if (request.cachedNewDetail == null && request.newVersion != null && request.newVersion.versionUrl != null) {
+            IoThreadPoolExecutor.getInstance().execute(() -> {
+                try {
+                    OkHttpClient client = EhApplication.getOkHttpClient(appCtx);
+                    GalleryDetail fetched = EhEngine.getGalleryDetail(null, client, request.newVersion.versionUrl);
+                    if (fetched != null) {
+                        view.post(() -> {
+                            if (currentDialog != dialog || !dialog.isShowing()) {
+                                return;
+                            }
+                            if (request.cachedNewDetail == null) {
+                                request.cachedNewDetail = fetched;
+                            }
+                            if (backState != null && backState.newDetail == null) {
+                                backState.newDetail = fetched;
+                            }
+                            refreshDynamicViews.run();
+                        });
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        }
     }
 
-    /**
-     * 构建更新描述文本
-     */
-    private String buildUpdateDescription(UpdateRequest request, int oldPages) {
+    @NonNull
+    private String buildConfirmImpactText(@NonNull UpdateRequest request,
+                                          int oldPages,
+                                          int newPages,
+                                          @NonNull UpdateImpactSummary impact) {
         switch (request.mode) {
             case MODE_UPDATE_BACK:
-                return context.getString(R.string.gallery_update_desc_back, oldPages);
+                if (newPages <= 0) {
+                    return context.getString(R.string.gallery_update_desc_back, oldPages);
+                }
+                if (newPages > oldPages) {
+                    return context.getString(R.string.gallery_update_confirm_impact_back_add, impact.reuseCount, impact.downloadCount);
+                }
+                if (newPages == oldPages) {
+                    return context.getString(R.string.gallery_update_confirm_impact_back_same, impact.reuseCount);
+                }
+                return context.getString(R.string.gallery_update_confirm_impact_back_trim, impact.reuseCount, impact.deleteCount);
+
             case MODE_UPDATE_FRONT:
-                return context.getString(R.string.gallery_update_desc_front, oldPages);
+                if (newPages <= 0) {
+                    return context.getString(R.string.gallery_update_desc_front, oldPages);
+                }
+                if (newPages > oldPages) {
+                    return context.getString(R.string.gallery_update_confirm_impact_front_add, oldPages, impact.downloadCount);
+                }
+                return context.getString(R.string.gallery_update_confirm_impact_front_trim, impact.reuseCount, impact.deleteCount);
+
             case MODE_FULL_REPLACE:
-                return context.getString(R.string.gallery_update_desc_full);
+                if (newPages > 0) {
+                    return context.getString(R.string.gallery_update_confirm_impact_full, oldPages, newPages);
+                }
+                return context.getString(R.string.gallery_update_confirm_impact_full_loading, oldPages);
+
             case MODE_CUSTOM:
-                return context.getString(R.string.gallery_update_desc_custom,
+                return context.getString(R.string.gallery_update_confirm_impact_custom,
                         request.customOldStart, request.customOldEnd,
                         request.customNewStart, request.customNewEnd);
+
             case MODE_SMART_INCREMENTAL:
-                int reuseCount = request.smartPageMapping != null ? request.smartPageMapping.size() : 0;
-                int downloadCount = Math.max(0, request.smartNewTotalPages - reuseCount);
-                return context.getString(R.string.gallery_update_desc_smart_incremental, reuseCount, downloadCount);
+                return context.getString(R.string.gallery_update_desc_smart_incremental,
+                        Math.max(0, impact.reuseCount), Math.max(0, impact.downloadCount));
+
             default:
                 return "";
         }
