@@ -19,9 +19,14 @@ package com.hippo.ehviewer.spider;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import java.util.List;
+
 interface SpiderInfoStore {
     @Nullable
     SpiderInfo get(long gid);
+
+    @NonNull
+    List<Long> getAllGids();
 
     void upsert(@NonNull SpiderInfo info, @NonNull String source);
 

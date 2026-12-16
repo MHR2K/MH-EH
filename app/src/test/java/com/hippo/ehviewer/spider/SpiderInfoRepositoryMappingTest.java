@@ -35,7 +35,9 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public class SpiderInfoRepositoryMappingTest {
@@ -116,6 +118,12 @@ public class SpiderInfoRepositoryMappingTest {
                 row.originalPages = null;
                 row.pendingPages = null;
             }
+        }
+
+        @NonNull
+        @Override
+        public List<Long> getAllGids() {
+            return new ArrayList<>(rows.keySet());
         }
 
         @Override

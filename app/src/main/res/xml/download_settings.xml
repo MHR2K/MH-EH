@@ -140,4 +140,11 @@
         android:title="@string/settings_download_clean_orphan_tags"
         app:allowDividerAbove="true"
         app:iconSpaceReserved="false" />
+
+    <Preference
+        android:key="clean_update_residuals"
+        android:summary="@string/settings_download_clean_update_residuals_summary"
+        android:title="@string/settings_download_clean_update_residuals"
+        app:allowDividerAbove="true"
+        app:iconSpaceReserved="false" />
 </PreferenceScreen>

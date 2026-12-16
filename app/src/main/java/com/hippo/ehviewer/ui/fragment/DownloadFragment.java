@@ -30,12 +30,14 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 
+import com.hippo.ehviewer.AppConfig;
 import com.hippo.ehviewer.EhApplication;
 import com.hippo.ehviewer.EhDB;
 import com.hippo.ehviewer.R;
 import com.hippo.ehviewer.Settings;
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.download.DownloadManager;
+import com.hippo.ehviewer.download.UpdateResidualCleaner;
 import com.hippo.ehviewer.ui.CommonOperations;
 import com.hippo.ehviewer.ui.DirPickerActivity;
 import com.hippo.ehviewer.util.StorageStatsHelper;
@@ -71,6 +73,7 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
     public static final String KEY_IMPORT_DOWNLOAD_ITEMS = "import_download_items";
     public static final String KEY_CLEAN_INVALID_DOWNLOAD = "clean_invalid_download";
     public static final String KEY_CLEAN_ORPHAN_TAGS = "clean_orphan_tags";
+    public static final String KEY_CLEAN_UPDATE_RESIDUALS = "clean_update_residuals";
 
     @Nullable
     private Preference mDownloadLocation;
@@ -78,6 +81,8 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
     private Preference mStorageStats;
     @Nullable
     private java.util.concurrent.atomic.AtomicBoolean mStorageStatsCancel;
+    @Nullable
+    private java.util.concurrent.atomic.AtomicBoolean mResidualScanCancel;
     @Nullable
     private StorageStatsHelper.StorageStats mLastStats;
 
@@ -95,6 +100,7 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
         Preference importDownloadItems = findPreference(KEY_IMPORT_DOWNLOAD_ITEMS);
         Preference cleanInvalidDownload = findPreference(KEY_CLEAN_INVALID_DOWNLOAD);
         Preference cleanOrphanTags = findPreference(KEY_CLEAN_ORPHAN_TAGS);
+        Preference cleanUpdateResiduals = findPreference(KEY_CLEAN_UPDATE_RESIDUALS);
         Preference preloadImage = findPreference("preload_image");
         Preference imageResolutionPref = findPreference(Settings.KEY_IMAGE_RESOLUTION);
 
@@ -144,6 +150,9 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
         if (cleanOrphanTags != null) {
             cleanOrphanTags.setOnPreferenceClickListener(this);
         }
+        if (cleanUpdateResiduals != null) {
+            cleanUpdateResiduals.setOnPreferenceClickListener(this);
+        }
     }
 
     @Override
@@ -152,6 +161,10 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
         if (mStorageStatsCancel != null) {
             mStorageStatsCancel.set(true);
             mStorageStatsCancel = null;
+        }
+        if (mResidualScanCancel != null) {
+            mResidualScanCancel.set(true);
+            mResidualScanCancel = null;
         }
         mDownloadLocation = null;
         mStorageStats = null;
@@ -288,6 +301,9 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
                     .setNegativeButton(android.R.string.cancel, null)
                     .show();
             return true;
+        } else if (KEY_CLEAN_UPDATE_RESIDUALS.equals(key)) {
+            scanUpdateResiduals();
+            return true;
         }
         return false;
     }
@@ -321,6 +337,249 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
                 new AlertDialog.Builder(getActivity())
                         .setTitle(R.string.settings_download_clean_orphan_tags)
                         .setMessage(message)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show();
+            });
+        }).start();
+    }
+
+    private ProgressDialog createResidualProgressDialog(Activity activity, String message, boolean cancelable,
+                                                        @Nullable DialogInterface.OnCancelListener onCancel) {
+        ProgressDialog dialog = new ProgressDialog(activity);
+        dialog.setTitle(R.string.settings_download_clean_update_residuals);
+        dialog.setMessage(message);
+        dialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        dialog.setIndeterminate(true);
+        dialog.setCancelable(cancelable);
+        if (onCancel != null) {
+            dialog.setOnCancelListener(onCancel);
+        }
+        dialog.show();
+        return dialog;
+    }
+
+    private UpdateResidualCleaner.ProgressListener createThrottledProgressListener(
+            Activity activity, ProgressDialog dialog, @Nullable java.util.concurrent.atomic.AtomicBoolean cancelFlag,
+            String indeterminateMessage) {
+        final long[] lastPostMs = {0L};
+        return (current, total, detail) -> {
+            if (cancelFlag != null && cancelFlag.get()) {
+                return;
+            }
+            long now = android.os.SystemClock.elapsedRealtime();
+            boolean isBoundary = (total <= 0 || current <= 0 || current >= total);
+            if (!isBoundary && now - lastPostMs[0] < 50L) {
+                return;
+            }
+            lastPostMs[0] = now;
+            activity.runOnUiThread(() -> {
+                if (!isAdded() || !dialog.isShowing() || (cancelFlag != null && cancelFlag.get())) {
+                    return;
+                }
+                if (total <= 0) {
+                    dialog.setIndeterminate(true);
+                    dialog.setMessage(indeterminateMessage);
+                } else {
+                    if (dialog.isIndeterminate()) {
+                        dialog.setIndeterminate(false);
+                    }
+                    dialog.setMax(total);
+                    dialog.setProgress(current);
+                }
+            });
+        };
+    }
+
+    private void dismissProgressDialogSafely(@Nullable ProgressDialog dialog) {
+        if (dialog != null && dialog.isShowing()) {
+            try {
+                dialog.dismiss();
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+    }
+
+    private void scanUpdateResiduals() {
+        Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        if (mResidualScanCancel != null) {
+            mResidualScanCancel.set(true);
+        }
+        java.util.concurrent.atomic.AtomicBoolean cancelFlag = new java.util.concurrent.atomic.AtomicBoolean(false);
+        mResidualScanCancel = cancelFlag;
+
+        String scanningMsg = getString(R.string.settings_download_clean_update_residuals_scanning);
+        String metadataMsg = getString(R.string.settings_download_clean_update_residuals_scanning_metadata);
+        ProgressDialog scanDialog = createResidualProgressDialog(
+                activity, scanningMsg, true, d -> cancelFlag.set(true));
+        UpdateResidualCleaner.ProgressListener listener =
+                createThrottledProgressListener(activity, scanDialog, cancelFlag, metadataMsg);
+
+        android.content.Context appCtx = activity.getApplicationContext();
+        new Thread(() -> {
+            UpdateResidualCleaner.ScanResult result = UpdateResidualCleaner.scan(appCtx, cancelFlag, listener);
+            activity.runOnUiThread(() -> {
+                dismissProgressDialogSafely(scanDialog);
+                if (!isAdded() || getActivity() == null || cancelFlag.get() || result.cancelled) {
+                    return;
+                }
+                if (result.isEmpty()) {
+                    new AlertDialog.Builder(getActivity())
+                            .setTitle(R.string.settings_download_clean_update_residuals)
+                            .setMessage(R.string.settings_download_clean_update_residuals_none)
+                            .setPositiveButton(android.R.string.ok, null)
+                            .show();
+                    return;
+                }
+                showUpdateResidualsPreviewDialog(result);
+            });
+        }).start();
+    }
+
+    private void showUpdateResidualsPreviewDialog(UpdateResidualCleaner.ScanResult result) {
+        Activity activity = getActivity();
+        if (activity == null || !isAdded()) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(getString(R.string.settings_download_clean_update_residuals_preview_header));
+
+        if (!result.residualFiles.isEmpty()) {
+            String sizeStr = FileUtils.humanReadableByteCount(result.getTotalFileBytes(), false);
+            sb.append(getString(R.string.settings_download_clean_update_residuals_files_line,
+                    result.residualFiles.size(), sizeStr)).append("\n");
+            int previewLimit = Math.min(8, result.residualFiles.size());
+            for (int i = 0; i < previewLimit; i++) {
+                UpdateResidualCleaner.ResidualFile rf = result.residualFiles.get(i);
+                sb.append("  · ").append(rf.dirName).append("/").append(rf.fileName)
+                        .append(" (").append(FileUtils.humanReadableByteCount(rf.sizeBytes, false)).append(")\n");
+            }
+            if (result.residualFiles.size() > previewLimit) {
+                sb.append(getString(R.string.settings_download_clean_update_residuals_more_files,
+                        result.residualFiles.size())).append("\n");
+            }
+        }
+        if (!result.orphanSpiderInfoGids.isEmpty()) {
+            sb.append(getString(R.string.settings_download_clean_update_residuals_spider_line,
+                    result.orphanSpiderInfoGids.size())).append("\n");
+        }
+        if (!result.orphanNewVersionGids.isEmpty()) {
+            sb.append(getString(R.string.settings_download_clean_update_residuals_newver_line,
+                    result.orphanNewVersionGids.size())).append("\n");
+        }
+        if (!result.orphanFavCountGids.isEmpty()) {
+            sb.append(getString(R.string.settings_download_clean_update_residuals_favcount_line,
+                    result.orphanFavCountGids.size())).append("\n");
+        }
+        sb.append(getString(R.string.settings_download_clean_update_residuals_note));
+
+        new AlertDialog.Builder(activity)
+                .setTitle(R.string.settings_download_clean_update_residuals)
+                .setMessage(sb.toString())
+                .setPositiveButton(R.string.settings_download_clean_update_residuals_confirm_btn,
+                        (dialog, which) -> executeUpdateResidualsClean(result))
+                .setNeutralButton(R.string.settings_download_clean_update_residuals_export_btn,
+                        (dialog, which) -> exportUpdateResidualsReport(result))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void exportUpdateResidualsReport(UpdateResidualCleaner.ScanResult result) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        android.content.Context appCtx = activity.getApplicationContext();
+        new Thread(() -> {
+            long now = System.currentTimeMillis();
+            String fileName = "ehviewer-update-residuals-"
+                    + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date(now)) + ".txt";
+            byte[] data = UpdateResidualCleaner.formatReport(result, now).getBytes(StandardCharsets.UTF_8);
+
+            String savedPath = null;
+            java.io.File primaryDir = AppConfig.getExternalLogDir();
+            savedPath = writeReportToDir(primaryDir, fileName, data);
+
+            if (savedPath == null) {
+                java.io.File fallbackDir = appCtx.getExternalFilesDir("log");
+                if (fallbackDir != null && !fallbackDir.equals(primaryDir)) {
+                    savedPath = writeReportToDir(fallbackDir, fileName, data);
+                }
+            }
+
+            final String finalSavedPath = savedPath;
+            activity.runOnUiThread(() -> {
+                if (!isAdded() || getActivity() == null) {
+                    return;
+                }
+                if (finalSavedPath == null) {
+                    Toast.makeText(getActivity(),
+                            R.string.settings_download_clean_update_residuals_export_failed,
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                new AlertDialog.Builder(getActivity())
+                        .setTitle(R.string.settings_download_clean_update_residuals)
+                        .setMessage(getString(R.string.settings_download_clean_update_residuals_export_succeed, finalSavedPath))
+                        .setPositiveButton(R.string.settings_download_clean_update_residuals_back_to_clean,
+                                (dialog, which) -> showUpdateResidualsPreviewDialog(result))
+                        .setNegativeButton(android.R.string.ok, null)
+                        .show();
+            });
+        }).start();
+    }
+
+    @Nullable
+    private static String writeReportToDir(@Nullable java.io.File dir, String fileName, byte[] data) {
+        if (dir == null || (!dir.exists() && !dir.mkdirs())) {
+            return null;
+        }
+        java.io.File outFile = new java.io.File(dir, fileName);
+        try (FileOutputStream fos = new FileOutputStream(outFile)) {
+            fos.write(data);
+            fos.flush();
+            return outFile.getAbsolutePath();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private void executeUpdateResidualsClean(UpdateResidualCleaner.ScanResult scanResult) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        String cleaningMsg = getString(R.string.settings_download_clean_update_residuals_cleaning);
+        ProgressDialog cleanDialog = createResidualProgressDialog(activity, cleaningMsg, false, null);
+        UpdateResidualCleaner.ProgressListener listener =
+                createThrottledProgressListener(activity, cleanDialog, null, cleaningMsg);
+        android.content.Context appCtx = activity.getApplicationContext();
+        new Thread(() -> {
+            UpdateResidualCleaner.CleanResult cleanResult = UpdateResidualCleaner.clean(appCtx, scanResult, listener);
+            activity.runOnUiThread(() -> {
+                dismissProgressDialogSafely(cleanDialog);
+                if (!isAdded() || getActivity() == null) {
+                    return;
+                }
+                if (cleanResult.deletedFiles > 0) {
+                    updateStorageStats();
+                }
+                String freedStr = FileUtils.humanReadableByteCount(cleanResult.freedBytes, false);
+                StringBuilder msg = new StringBuilder(getString(
+                        R.string.settings_download_clean_update_residuals_done,
+                        cleanResult.deletedFiles,
+                        freedStr,
+                        cleanResult.getRemovedMetadataCount()
+                ));
+                if (cleanResult.failedFiles > 0) {
+                    msg.append(getString(R.string.settings_download_clean_update_residuals_failed_files,
+                            cleanResult.failedFiles));
+                }
+                new AlertDialog.Builder(getActivity())
+                        .setTitle(R.string.settings_download_clean_update_residuals)
+                        .setMessage(msg.toString())
                         .setPositiveButton(android.R.string.ok, null)
                         .show();
             });

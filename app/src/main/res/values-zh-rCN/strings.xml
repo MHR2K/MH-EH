@@ -766,6 +766,26 @@
     <string name="settings_download_clean_orphan_tags_cleaning">正在清理孤立标签…</string>
     <string name="settings_download_clean_orphan_tags_done">共清理 %1$d 条孤立标签数据，占用 %2$s</string>
     <string name="settings_download_clean_orphan_tags_none">未发现孤立标签数据</string>
+    <string name="settings_download_clean_update_residuals">清理历史更新残留</string>
+    <string name="settings_download_clean_update_residuals_summary">扫描旧版本更新遗留的临时/冗余文件与孤立元数据</string>
+    <string name="settings_download_clean_update_residuals_scanning">正在扫描历史更新残留…</string>
+    <string name="settings_download_clean_update_residuals_scanning_metadata">正在检查孤立元数据…</string>
+    <string name="settings_download_clean_update_residuals_cleaning">正在清理历史更新残留…</string>
+    <string name="settings_download_clean_update_residuals_none">未发现历史更新残留数据</string>
+    <string name="settings_download_clean_update_residuals_preview_header">扫描到以下可安全清理的残留项：\n</string>
+    <string name="settings_download_clean_update_residuals_files_line">• 目录临时/冗余 CBZ 文件：%1$d 个（共 %2$s）</string>
+    <string name="settings_download_clean_update_residuals_more_files">  …等共 %d 个文件</string>
+    <string name="settings_download_clean_update_residuals_spider_line">• 孤立阅读进度记录（spider_info）：%d 条</string>
+    <string name="settings_download_clean_update_residuals_newver_line">• 孤立新版提示缓存（NewVersionStore）：%d 条</string>
+    <string name="settings_download_clean_update_residuals_favcount_line">• 孤立收藏数缓存（FavCountStore）：%d 条</string>
+    <string name="settings_download_clean_update_residuals_note">\n不会删除正常散图、正在使用的 CBZ，也不会影响下载/历史/本地收藏中的阅读进度。</string>
+    <string name="settings_download_clean_update_residuals_confirm_btn">确认清理</string>
+    <string name="settings_download_clean_update_residuals_export_btn">保存报告</string>
+    <string name="settings_download_clean_update_residuals_export_succeed">扫描报告已保存至：\n%s</string>
+    <string name="settings_download_clean_update_residuals_export_failed">保存扫描报告失败</string>
+    <string name="settings_download_clean_update_residuals_back_to_clean">返回确认清理</string>
+    <string name="settings_download_clean_update_residuals_done">清理完成：\n• 删除文件：%1$d 个（释放 %2$s）\n• 清理元数据记录：%3$d 条</string>
+    <string name="settings_download_clean_update_residuals_failed_files">\n• %d 个文件删除失败，请检查存储权限</string>
 
     <string name="settings_advanced">高级</string>
     <string name="settings_advanced_save_parse_error_body">解析失败时保存页面内容</string>

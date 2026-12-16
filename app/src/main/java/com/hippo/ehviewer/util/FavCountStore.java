@@ -23,6 +23,7 @@ import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.lib.yorozuya.collect.LongList;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 收藏数持久化存储（SharedPreferences，按 GID 为 key）
@@ -63,6 +64,23 @@ public class FavCountStore {
             editor.remove(String.valueOf(gids.get(i)));
         }
         editor.apply();
+    }
+
+    public static LongList getAllGids() {
+        LongList list = new LongList();
+        if (sPrefs == null) return list;
+        Map<String, ?> all = sPrefs.getAll();
+        if (all == null) return list;
+        for (String key : all.keySet()) {
+            try {
+                long gid = Long.parseLong(key);
+                if (gid > 0) {
+                    list.add(gid);
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return list;
     }
 
     public static void clear() {

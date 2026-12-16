@@ -725,6 +725,26 @@
     <string name="settings_download_clean_orphan_tags_cleaning">正在清理孤立標籤…</string>
     <string name="settings_download_clean_orphan_tags_done">共清理 %1$d 條孤立標籤資料，占用 %2$s</string>
     <string name="settings_download_clean_orphan_tags_none">未發現孤立標籤資料</string>
+    <string name="settings_download_clean_update_residuals">清理歷史更新殘留</string>
+    <string name="settings_download_clean_update_residuals_summary">掃描舊版本更新遺留的暫存/冗餘檔案與孤立中繼資料</string>
+    <string name="settings_download_clean_update_residuals_scanning">正在掃描歷史更新殘留…</string>
+    <string name="settings_download_clean_update_residuals_scanning_metadata">正在檢查孤立中繼資料…</string>
+    <string name="settings_download_clean_update_residuals_cleaning">正在清理歷史更新殘留…</string>
+    <string name="settings_download_clean_update_residuals_none">未發現歷史更新殘留資料</string>
+    <string name="settings_download_clean_update_residuals_preview_header">掃描到以下可安全清理的殘留項目：\n</string>
+    <string name="settings_download_clean_update_residuals_files_line">• 目錄暫存/冗餘 CBZ 檔案：%1$d 個（共 %2$s）</string>
+    <string name="settings_download_clean_update_residuals_more_files">  …等共 %d 個檔案</string>
+    <string name="settings_download_clean_update_residuals_spider_line">• 孤立閱讀進度紀錄（spider_info）：%d 條</string>
+    <string name="settings_download_clean_update_residuals_newver_line">• 孤立新版提示快取（NewVersionStore）：%d 條</string>
+    <string name="settings_download_clean_update_residuals_favcount_line">• 孤立收藏數快取（FavCountStore）：%d 條</string>
+    <string name="settings_download_clean_update_residuals_note">\n不會刪除正常散圖、使用中的 CBZ，亦不會影響下載/歷史/本地收藏中的閱讀進度。</string>
+    <string name="settings_download_clean_update_residuals_confirm_btn">確認清理</string>
+    <string name="settings_download_clean_update_residuals_export_btn">儲存報告</string>
+    <string name="settings_download_clean_update_residuals_export_succeed">掃描報告已儲存至：\n%s</string>
+    <string name="settings_download_clean_update_residuals_export_failed">儲存掃描報告失敗</string>
+    <string name="settings_download_clean_update_residuals_back_to_clean">返回確認清理</string>
+    <string name="settings_download_clean_update_residuals_done">清理完成：\n• 刪除檔案：%1$d 個（釋放 %2$s）\n• 清理中繼資料紀錄：%3$d 條</string>
+    <string name="settings_download_clean_update_residuals_failed_files">\n• %d 個檔案刪除失敗，請檢查儲存權限</string>
 
     <string name="settings_advanced">進階</string>
     <string name="settings_advanced_save_parse_error_body">解析失敗時儲存頁面內容</string>

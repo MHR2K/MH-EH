@@ -23,6 +23,8 @@ import androidx.annotation.Nullable;
 
 import com.hippo.lib.yorozuya.collect.LongList;
 
+import java.util.Map;
+
 /**
  * 新版本画廊信息持久化存储（SharedPreferences，以旧画廊 GID 为 key，value 为最新画廊 URL）
  */
@@ -68,6 +70,23 @@ public class NewVersionStore {
             editor.remove(String.valueOf(gids.get(i)));
         }
         editor.apply();
+    }
+
+    public static LongList getAllGids() {
+        LongList list = new LongList();
+        if (sPrefs == null) return list;
+        Map<String, ?> all = sPrefs.getAll();
+        if (all == null) return list;
+        for (String key : all.keySet()) {
+            try {
+                long gid = Long.parseLong(key);
+                if (gid > 0) {
+                    list.add(gid);
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return list;
     }
 
     public static void clear() {

@@ -886,6 +886,26 @@
     <string name="settings_download_clean_orphan_tags_cleaning">Cleaning orphan tags…</string>
     <string name="settings_download_clean_orphan_tags_done">Cleaned %1$d orphan tags, occupying %2$s in total</string>
     <string name="settings_download_clean_orphan_tags_none">No orphan tags found</string>
+    <string name="settings_download_clean_update_residuals">Clean update residuals</string>
+    <string name="settings_download_clean_update_residuals_summary">Scan temporary/stale CBZ files and orphan metadata left by past gallery updates</string>
+    <string name="settings_download_clean_update_residuals_scanning">Scanning update residuals…</string>
+    <string name="settings_download_clean_update_residuals_scanning_metadata">Checking orphan metadata…</string>
+    <string name="settings_download_clean_update_residuals_cleaning">Cleaning update residuals…</string>
+    <string name="settings_download_clean_update_residuals_none">No historical update residuals found</string>
+    <string name="settings_download_clean_update_residuals_preview_header">The following safe-to-clean items were found:\n</string>
+    <string name="settings_download_clean_update_residuals_files_line">• Residual temp/stale CBZ files: %1$d (%2$s)</string>
+    <string name="settings_download_clean_update_residuals_more_files">  …and %d more files</string>
+    <string name="settings_download_clean_update_residuals_spider_line">• Orphan reading progress records (spider_info): %d</string>
+    <string name="settings_download_clean_update_residuals_newver_line">• Orphan new-version badges (NewVersionStore): %d</string>
+    <string name="settings_download_clean_update_residuals_favcount_line">• Orphan favorite-count cache (FavCountStore): %d</string>
+    <string name="settings_download_clean_update_residuals_note">\nNormal images, active CBZ archives, and reading progress in downloads/history/local favorites will not be touched.</string>
+    <string name="settings_download_clean_update_residuals_confirm_btn">Clean now</string>
+    <string name="settings_download_clean_update_residuals_export_btn">Save report</string>
+    <string name="settings_download_clean_update_residuals_export_succeed">Scan report saved to:\n%s</string>
+    <string name="settings_download_clean_update_residuals_export_failed">Failed to save scan report</string>
+    <string name="settings_download_clean_update_residuals_back_to_clean">Back to clean</string>
+    <string name="settings_download_clean_update_residuals_done">Cleanup completed:\n• Deleted files: %1$d (freed %2$s)\n• Cleaned metadata records: %3$d</string>
+    <string name="settings_download_clean_update_residuals_failed_files">\n• Failed to delete %d files (please check storage permissions)</string>
 
     <string name="settings_advanced">Advanced</string>
     <string name="settings_advanced_save_parse_error_body">Save html content when parsing error</string>

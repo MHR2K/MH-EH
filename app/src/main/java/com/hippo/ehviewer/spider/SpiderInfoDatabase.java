@@ -16,6 +16,9 @@ import com.hippo.util.SqlUtils;
 
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
+
 class SpiderInfoDatabase implements SpiderInfoStore {
 
 	private static final String TABLE_NAME = "SPIDER_INFO";
@@ -81,6 +84,30 @@ class SpiderInfoDatabase implements SpiderInfoStore {
 				cursor.close();
 			}
 		}
+	}
+
+	@Override
+	@NonNull
+	public synchronized List<Long> getAllGids() {
+		List<Long> gids = new ArrayList<>();
+		Cursor cursor = null;
+		try {
+			cursor = db.rawQuery("SELECT " + COLUMN_GID + " FROM " + TABLE_NAME, null);
+			int idx = cursor.getColumnIndex(COLUMN_GID);
+			if (idx >= 0) {
+				while (cursor.moveToNext()) {
+					long gid = cursor.getLong(idx);
+					if (gid > 0) {
+						gids.add(gid);
+					}
+				}
+			}
+		} finally {
+			if (cursor != null) {
+				cursor.close();
+			}
+		}
+		return gids;
 	}
 
 	@Override

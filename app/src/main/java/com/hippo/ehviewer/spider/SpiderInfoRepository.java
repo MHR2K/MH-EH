@@ -14,6 +14,8 @@ import com.hippo.streampipe.InputStreamPipe;
 import com.hippo.util.ExceptionUtils;
 import com.hippo.unifile.UniFile;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -203,11 +205,29 @@ public class SpiderInfoRepository {
         memoryCache.remove(gid);
     }
 
+    @NonNull
+    public List<Long> getAllGids() {
+        return database.getAllGids();
+    }
+
     /**
      * Delete spider info from memory cache, DB, and SimpleDiskCache without touching local/SMB files.
      */
     public void removeRecord(long gid, @NonNull Context context) {
         removeRecord(gid, com.hippo.ehviewer.EhApplication.getSpiderInfoCache(context));
+    }
+
+    public void removeRecords(@NonNull Collection<Long> gids, @NonNull Context context) {
+        if (gids.isEmpty()) {
+            return;
+        }
+        com.hippo.beerbelly.SimpleDiskCache spiderInfoCache =
+                com.hippo.ehviewer.EhApplication.getSpiderInfoCache(context);
+        for (Long gid : gids) {
+            if (gid != null && gid > 0) {
+                removeRecord(gid, spiderInfoCache);
+            }
+        }
     }
 
     void removeRecord(long gid, @Nullable com.hippo.beerbelly.SimpleDiskCache spiderInfoCache) {
