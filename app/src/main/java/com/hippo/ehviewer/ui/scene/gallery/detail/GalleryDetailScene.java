@@ -116,6 +116,7 @@ import com.hippo.ehviewer.ui.scene.gallery.list.GalleryListSceneDialog;
 import com.hippo.ehviewer.ui.scene.history.HistoryScene;
 import com.hippo.ehviewer.util.ClipboardUtil;
 import com.hippo.ehviewer.util.CrashlyticsUtils;
+import com.hippo.ehviewer.util.GalleryParentStore;
 import com.hippo.ehviewer.widget.ArchiverDownloadProgress;
 import com.hippo.ehviewer.widget.GalleryRatingBar;
 import com.hippo.lib.yorozuya.AssertUtils;
@@ -333,6 +334,10 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
     @Nullable
     private String mTracedOldVersionsParent = null;
     private boolean mOldVersionsFullyTraced = false;
+    private volatile long mTracingOldVersionsGid = -1L;
+    @Nullable
+    private volatile String mTracingOldVersionsParent = null;
+    private volatile int mOldVersionsTraceGeneration = 0;
     @Nullable
     private View mRead;
     // Below header
@@ -460,6 +465,9 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
         mTracedOldVersionsGid = -1L;
         mTracedOldVersionsParent = null;
         mOldVersionsFullyTraced = false;
+        mTracingOldVersionsGid = -1L;
+        mTracingOldVersionsParent = null;
+        mOldVersionsTraceGeneration++;
         if (args == null) {
             return;
         }
@@ -873,6 +881,9 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        mTracingOldVersionsGid = -1L;
+        mTracingOldVersionsParent = null;
+        mOldVersionsTraceGeneration++;
         EhTagDatabase.removeUpdateListener(mTagUpdateListener);
 
         Context context = getEHContext();
@@ -1240,6 +1251,11 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
                             directParent.galleryDetail = cachedParentDetail;
                             directParent.title = EhUtils.getSuitableTitle(cachedParentDetail);
                             directParent.posted = cachedParentDetail.posted;
+                        } else {
+                            GalleryParentStore.Entry storedParent = GalleryParentStore.get(directParent.gid);
+                            if (storedParent != null) {
+                                applyParentStoreEntry(directParent, storedParent);
+                            }
                         }
                     }
                     DownloadManager dm = context != null ? EhApplication.getDownloadManager(context) : null;
@@ -1650,10 +1666,23 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
                         long refreshGid = getGid();
                         if (refreshGid > 0) {
                             sOldVersionsCache.remove(refreshGid);
+                            List<Long> gidsToInvalidate = new ArrayList<>();
+                            gidsToInvalidate.add(refreshGid);
+                            synchronized (mOldVersions) {
+                                for (OldVersion ov : mOldVersions) {
+                                    if (ov.gid > 0) {
+                                        gidsToInvalidate.add(ov.gid);
+                                    }
+                                }
+                            }
+                            GalleryParentStore.removeAll(gidsToInvalidate);
                         }
                         mTracedOldVersionsGid = -1L;
                         mTracedOldVersionsParent = null;
                         mOldVersionsFullyTraced = false;
+                        mTracingOldVersionsGid = -1L;
+                        mTracingOldVersionsParent = null;
+                        mOldVersionsTraceGeneration++;
                         adjustViewVisibility(STATE_REFRESH, true);
                         request();
                     }
@@ -2493,14 +2522,64 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
         }
     }
 
+    @Nullable
+    private static String pickSuitableTitle(@Nullable String title, @Nullable String titleJpn) {
+        if (Settings.getShowJpnTitle()) {
+            return !TextUtils.isEmpty(titleJpn) ? titleJpn : title;
+        } else {
+            return !TextUtils.isEmpty(title) ? title : titleJpn;
+        }
+    }
+
+    private static void applyParentFields(@NonNull OldVersion target, @Nullable String titleEn,
+                                          @Nullable String titleJpn, @Nullable String posted, int pages) {
+        if (target.title == null || target.title.isEmpty() || target.title.startsWith("GID: ")) {
+            String title = pickSuitableTitle(titleEn, titleJpn);
+            if (!TextUtils.isEmpty(title)) {
+                target.title = title;
+            }
+        }
+        if (TextUtils.isEmpty(target.posted) && !TextUtils.isEmpty(posted)) {
+            target.posted = posted;
+        }
+        if (target.downloadInfo != null && target.downloadInfo.pages <= 0 && pages > 0) {
+            target.downloadInfo.pages = pages;
+        }
+    }
+
+    private static void applyParentStoreEntry(@NonNull OldVersion target, @NonNull GalleryParentStore.Entry entry) {
+        applyParentFields(target, entry.title, entry.titleJpn, entry.posted, entry.pages);
+    }
+
+    private void postOldVersionUiUpdate(long currentGid, int traceGen) {
+        handler.post(() -> {
+            if (mOldVersionsTraceGeneration == traceGen
+                    && mGalleryDetail != null
+                    && mGalleryDetail.gid == currentGid) {
+                updateOldVersionButtonUI();
+            }
+        });
+    }
+
     private void traceOlderVersionsAsync(long currentGid, @Nullable String parentUrl, OldVersion immediateParent) {
+        if (mTracingOldVersionsGid == currentGid && Objects.equals(mTracingOldVersionsParent, parentUrl)) {
+            return;
+        }
         if (executorService == null) {
-            executorService = EhApplication.getExecutorService(mContext != null ? mContext : getEHContext());
+            Context ctx = mContext != null ? mContext : getEHContext();
+            if (ctx != null) {
+                executorService = EhApplication.getExecutorService(ctx);
+            }
         }
         if (executorService == null) return;
 
+        mTracingOldVersionsGid = currentGid;
+        mTracingOldVersionsParent = parentUrl;
+        final int traceGen = mOldVersionsTraceGeneration;
+
         executorService.submit(() -> {
             boolean completedWithoutError = true;
+            int networkFetchCount = 0;
             try {
                 Context context = getEHContext();
                 if (context == null) return;
@@ -2512,30 +2591,23 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
                 int depth = 0;
                 while (current != null && depth < 10) {
                     depth++;
-                    if (mGalleryDetail == null || mGalleryDetail.gid != currentGid) {
+                    if (mOldVersionsTraceGeneration != traceGen
+                            || mGalleryDetail == null
+                            || mGalleryDetail.gid != currentGid) {
                         return;
                     }
 
+                    String nextParentUrl = null;
                     GalleryDetail detail = current.galleryDetail;
                     if (detail == null && current.gid > 0) {
                         detail = detailCache.get(current.gid);
                     }
-                    if (detail == null && current.gid > 0 && current.token != null) {
-                        try {
-                            String url = EhUrl.getGalleryDetailUrl(current.gid, current.token);
-                            detail = EhEngine.getGalleryDetail(null, client, url);
-                            if (detail != null) {
-                                detailCache.put(detail.gid, detail);
-                            }
-                        } catch (Throwable t) {
-                            Log.w("GalleryDetailScene", "Failed to fetch ancestor detail: " + current.gid, t);
-                            completedWithoutError = false;
-                            break;
-                        }
-                    }
 
                     if (detail != null) {
                         current.galleryDetail = detail;
+                        if (GalleryParentStore.get(detail.gid) == null) {
+                            GalleryParentStore.putFromDetail(detail);
+                        }
                         if (current.title == null || current.title.isEmpty() || current.title.startsWith("GID: ")) {
                             String title = EhUtils.getSuitableTitle(detail);
                             if (title != null && !title.isEmpty()) {
@@ -2548,18 +2620,48 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
                         if (current.downloadInfo != null && current.downloadInfo.pages <= 0 && detail.pages > 0) {
                             current.downloadInfo.pages = detail.pages;
                         }
-                        handler.post(() -> {
-                            if (mGalleryDetail != null && mGalleryDetail.gid == currentGid) {
-                                updateOldVersionButtonUI();
+                        nextParentUrl = detail.parent;
+                        postOldVersionUiUpdate(currentGid, traceGen);
+                    } else if (current.gid > 0) {
+                        GalleryParentStore.Entry stored = GalleryParentStore.get(current.gid);
+                        if (stored != null) {
+                            applyParentStoreEntry(current, stored);
+                            nextParentUrl = stored.unavailable ? "" : stored.parentUrl;
+                            postOldVersionUiUpdate(currentGid, traceGen);
+                        } else if (current.token != null) {
+                            try {
+                                if (networkFetchCount > 0) {
+                                    Thread.sleep(200);
+                                    if (mOldVersionsTraceGeneration != traceGen
+                                            || mGalleryDetail == null
+                                            || mGalleryDetail.gid != currentGid) {
+                                        return;
+                                    }
+                                }
+                                networkFetchCount++;
+                                String url = EhUrl.getGalleryDetailUrl(current.gid, current.token);
+                                EhEngine.GalleryParentMeta meta = EhEngine.getGalleryParentMeta(null, client, url);
+                                GalleryParentStore.put(current.gid, meta);
+                                applyParentFields(current, meta.title, meta.titleJpn, meta.posted, meta.pages);
+                                nextParentUrl = meta.unavailable ? "" : meta.parentUrl;
+                                postOldVersionUiUpdate(currentGid, traceGen);
+                            } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                                completedWithoutError = false;
+                                break;
+                            } catch (Throwable t) {
+                                Log.w("GalleryDetailScene", "Failed to fetch ancestor meta: " + current.gid, t);
+                                completedWithoutError = false;
+                                break;
                             }
-                        });
+                        }
                     }
 
-                    if (detail == null || TextUtils.isEmpty(detail.parent) || "None".equalsIgnoreCase(detail.parent)) {
+                    if (TextUtils.isEmpty(nextParentUrl) || "None".equalsIgnoreCase(nextParentUrl)) {
                         break;
                     }
 
-                    GalleryDetailUrlParser.Result nextResult = GalleryDetailUrlParser.parse(detail.parent, false);
+                    GalleryDetailUrlParser.Result nextResult = GalleryDetailUrlParser.parse(nextParentUrl, false);
                     if (nextResult == null || nextResult.gid <= 0) {
                         break;
                     }
@@ -2585,12 +2687,17 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
                     OldVersion ancestor = new OldVersion();
                     ancestor.gid = nextResult.gid;
                     ancestor.token = nextResult.token;
-                    ancestor.versionUrl = detail.parent;
+                    ancestor.versionUrl = nextParentUrl;
                     GalleryDetail cachedAncestorDetail = detailCache.get(ancestor.gid);
                     if (cachedAncestorDetail != null) {
                         ancestor.galleryDetail = cachedAncestorDetail;
                         ancestor.title = EhUtils.getSuitableTitle(cachedAncestorDetail);
                         ancestor.posted = cachedAncestorDetail.posted;
+                    } else {
+                        GalleryParentStore.Entry storedAncestor = GalleryParentStore.get(ancestor.gid);
+                        if (storedAncestor != null) {
+                            applyParentStoreEntry(ancestor, storedAncestor);
+                        }
                     }
                     int ancestorState = dm != null ? dm.getDownloadState(ancestor.gid) : DownloadInfo.STATE_INVALID;
                     ancestor.downloadState = ancestorState;
@@ -2614,16 +2721,14 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
                         mOldVersions.add(ancestor);
                     }
 
-                    handler.post(() -> {
-                        if (mGalleryDetail != null && mGalleryDetail.gid == currentGid) {
-                            updateOldVersionButtonUI();
-                        }
-                    });
+                    postOldVersionUiUpdate(currentGid, traceGen);
 
                     current = ancestor;
                 }
 
-                if (mGalleryDetail != null && mGalleryDetail.gid == currentGid) {
+                if (mOldVersionsTraceGeneration == traceGen
+                        && mGalleryDetail != null
+                        && mGalleryDetail.gid == currentGid) {
                     mOldVersionsFullyTraced = completedWithoutError;
                     synchronized (mOldVersions) {
                         if (!mOldVersions.isEmpty()) {
@@ -2634,6 +2739,11 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
                 }
             } catch (Throwable t) {
                 Log.w("GalleryDetailScene", "Error tracing older versions", t);
+            } finally {
+                if (mOldVersionsTraceGeneration == traceGen && mTracingOldVersionsGid == currentGid) {
+                    mTracingOldVersionsGid = -1L;
+                    mTracingOldVersionsParent = null;
+                }
             }
         });
     }

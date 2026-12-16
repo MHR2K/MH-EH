@@ -221,6 +221,7 @@ public class EhApplication extends RecordingApplication {
         AppConfig.initialize(this);
         com.hippo.ehviewer.util.FavCountStore.init(this);
         com.hippo.ehviewer.util.NewVersionStore.init(this);
+        com.hippo.ehviewer.util.GalleryParentStore.init(this);
         ArchiverDownloader.resumePending(this);
         ReadableTime.initialize(this);
         Html.initialize(this);

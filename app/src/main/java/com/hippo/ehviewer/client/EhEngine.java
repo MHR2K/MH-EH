@@ -22,6 +22,7 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.util.Pair;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.hippo.ehviewer.AppConfig;
@@ -393,9 +394,45 @@ public class EhEngine {
 
     private static final Pattern PATTERN_FAV_COUNT = Pattern.compile("id=\"favcount\"[^>]*>([^<]+)</td>");
     private static final Pattern PATTERN_FAV_COUNT_FALLBACK = Pattern.compile("Favorited:</td>\\s*<td[^>]*>([^<]+)</td>");
+    private static final Pattern PATTERN_TITLE_EN = Pattern.compile("<h1[^>]*\\bid=[\"']gn[\"'][^>]*>(.*?)</h1>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern PATTERN_TITLE_JPN = Pattern.compile("<h1[^>]*\\bid=[\"']gj[\"'][^>]*>(.*?)</h1>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern PATTERN_GND = Pattern.compile("<div\\s+id=[\"']gnd[\"'][^>]*>(.*?)</div>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern PATTERN_GND_LINK = Pattern.compile("<a\\s+[^>]*href=[\"']([^\"']+)[\"'][^>]*>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PATTERN_POSTED = Pattern.compile("Posted:</td>\\s*<td[^>]*>([^<]+)</td>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final Pattern PATTERN_PARENT_CELL = Pattern.compile("Parent:</td>\\s*<td[^>]*>(.*?)</td>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final Pattern PATTERN_LENGTH_PAGES = Pattern.compile("Length:</td>\\s*<td[^>]*>([\\d,]+)\\s*pages?</td>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final Pattern PATTERN_GALLERY_ERROR = Pattern.compile("<div class=[\"']d[\"']>\\s*<p>([^<]+)</p>", Pattern.CASE_INSENSITIVE);
+    private static final String GALLERY_OFFENSIVE_STRING =
+            "<p>(And if you choose to ignore this warning, you lose all rights to complain about it in the future.)</p>";
+
+    /**
+     * 轻量级画廊父版本元信息，避免旧版本链回溯时做全量 DOM 解析
+     */
+    public static class GalleryParentMeta {
+        @NonNull
+        public String parentUrl = "";
+        @Nullable
+        public String title;
+        @Nullable
+        public String titleJpn;
+        @Nullable
+        public String posted;
+        public int pages;
+        public boolean unavailable;
+    }
+
+    @Nullable
+    private static String cleanHtmlText(@Nullable String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
+        if (raw.indexOf('<') != -1) {
+            raw = raw.replaceAll("<[^>]+>", "");
+        }
+        String unescaped = org.jsoup.parser.Parser.unescapeEntities(raw, false);
+        String normalized = unescaped.replaceAll("\\s+", " ").trim();
+        return normalized.isEmpty() ? null : normalized;
+    }
 
     /**
      * 从画廊详情页 HTML 中轻量级提取新版本画廊链接，微秒级解析且避免全量 DOM 构建
@@ -439,16 +476,116 @@ public class EhEngine {
         }
         Matcher m = PATTERN_TITLE_JPN.matcher(body);
         if (m.find()) {
-            String raw = m.group(1);
-            if (raw != null) {
-                if (raw.indexOf('<') != -1) {
-                    raw = raw.replaceAll("<[^>]+>", "");
-                }
-                String unescaped = org.jsoup.parser.Parser.unescapeEntities(raw, false).trim();
-                return unescaped.isEmpty() ? null : unescaped;
-            }
+            return cleanHtmlText(m.group(1));
         }
         return null;
+    }
+
+    /**
+     * 从画廊详情页 HTML 中轻量级提取旧版本追溯所需元信息（Parent、标题、时间、页数），
+     * 避免全量 Jsoup DOM 构建；若页面为异常/错误/未通过内容警告页则返回 null
+     */
+    @Nullable
+    public static GalleryParentMeta parseGalleryParentMetaFromHtml(@Nullable String body) {
+        if (body == null || body.isEmpty()) {
+            return null;
+        }
+        if (body.contains("This gallery has been removed")
+                || body.contains("Gallery Not Available")
+                || body.contains("This gallery is unavailable")
+                || body.contains("This gallery is pining for the fjords.")) {
+            GalleryParentMeta removedMeta = new GalleryParentMeta();
+            removedMeta.unavailable = true;
+            removedMeta.parentUrl = "";
+            return removedMeta;
+        }
+        if (body.contains(GALLERY_OFFENSIVE_STRING) || PATTERN_GALLERY_ERROR.matcher(body).find()) {
+            return null;
+        }
+
+        Matcher postedMatcher = PATTERN_POSTED.matcher(body);
+        boolean hasPosted = postedMatcher.find();
+        Matcher parentCellMatcher = PATTERN_PARENT_CELL.matcher(body);
+        boolean hasParentCell = parentCellMatcher.find();
+        boolean hasDetailTable = body.contains("id=\"gdd\"") || body.contains("id='gdd'");
+        if (!hasDetailTable && !hasPosted && !hasParentCell) {
+            return null;
+        }
+
+        GalleryParentMeta meta = new GalleryParentMeta();
+        Matcher enTitleMatcher = PATTERN_TITLE_EN.matcher(body);
+        if (enTitleMatcher.find()) {
+            meta.title = cleanHtmlText(enTitleMatcher.group(1));
+        }
+        meta.titleJpn = parseTitleJpnFromHtml(body);
+
+        if (hasPosted) {
+            String posted = org.jsoup.parser.Parser.unescapeEntities(postedMatcher.group(1), false).trim();
+            if (!posted.isEmpty()) {
+                meta.posted = posted;
+            }
+        }
+
+        if (hasParentCell) {
+            String cell = parentCellMatcher.group(1);
+            if (cell != null) {
+                Matcher linkMatcher = PATTERN_GND_LINK.matcher(cell);
+                if (linkMatcher.find()) {
+                    String href = org.jsoup.parser.Parser.unescapeEntities(linkMatcher.group(1), false).trim();
+                    if (href.startsWith("/")) {
+                        href = "https://e-hentai.org" + href;
+                    }
+                    meta.parentUrl = href;
+                }
+            }
+        }
+
+        Matcher pagesMatcher = PATTERN_LENGTH_PAGES.matcher(body);
+        if (pagesMatcher.find()) {
+            String numStr = pagesMatcher.group(1).replace(",", "");
+            meta.pages = com.hippo.lib.yorozuya.NumberUtils.parseIntSafely(numStr, 0);
+        }
+
+        return meta;
+    }
+
+    /**
+     * 单个画廊轻量级获取父版本元信息（不做全量详情解析与事件弹窗副作用）
+     */
+    @NonNull
+    public static GalleryParentMeta getGalleryParentMeta(@Nullable EhClient.Task task, OkHttpClient okHttpClient,
+                                                         String url) throws Throwable {
+        String referer = EhUrl.getReferer();
+        Log.d(TAG, url);
+        Request request = new EhRequestBuilder(url, referer).build();
+        Call call = okHttpClient.newCall(request);
+
+        if (null != task) {
+            task.setCall(call);
+        }
+
+        String body = null;
+        Headers headers = null;
+        int code = -1;
+        try {
+            Response response = call.execute();
+            code = response.code();
+            headers = response.headers();
+            if (response.body() != null) {
+                body = response.body().string();
+            }
+            throwException(call, code, headers, body, null);
+
+            GalleryParentMeta meta = parseGalleryParentMetaFromHtml(body);
+            if (meta == null) {
+                throw new ParseException("Can't parse gallery parent meta", body);
+            }
+            return meta;
+        } catch (Throwable e) {
+            ExceptionUtils.throwIfFatal(e);
+            throwException(call, code, headers, body, e);
+            throw e;
+        }
     }
 
     /**

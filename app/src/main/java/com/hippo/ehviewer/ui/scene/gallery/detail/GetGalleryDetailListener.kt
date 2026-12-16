@@ -23,6 +23,7 @@ class GetGalleryDetailListener(
         }
         // Put gallery detail to cache
         EhApplication.getGalleryDetailCache(application).put(result.gid, result)
+        com.hippo.ehviewer.util.GalleryParentStore.putFromDetail(result)
 
         // 7天内的新作收藏数极不稳定，不自动沉淀到本地存储，避免将极低的初始值“锁死”导致后续增量刷新被跳过
         val sevenDaysAgo = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
