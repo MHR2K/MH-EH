@@ -1694,7 +1694,7 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
         }
     }
 
-    boolean isIdle() {
+    public boolean isIdle() {
         return mCurrentTask == null && mWaitList.isEmpty();
     }
 

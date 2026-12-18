@@ -758,6 +758,17 @@ public final class MainActivity extends StageActivity
         setNavCheckedItem(mNavCheckedItem);
 
         checkClipboardUrl();
+        if (limitsCountView != null) {
+            limitsCountView.startAutoRefresh();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (limitsCountView != null) {
+            limitsCountView.stopAutoRefresh();
+        }
     }
 
     @Override

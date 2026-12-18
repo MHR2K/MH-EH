@@ -1228,6 +1228,17 @@
     <string name="reset_cost">Cost %s To Reset</string>
     <string name="ip_base_limits">IP-based limits</string>
     <string name="limit_unneed_reset">There is currently no need to reset quotas, please try again after refreshing~</string>
+    <string name="limits_recovery_full">Quota full</string>
+    <string name="limits_recovery_eta_done">Likely full, tap to refresh</string>
+    <string name="limits_recovery_eta">Full in ~%1$s</string>
+    <string name="limits_recovery_eta_time">ETA %1$s</string>
+    <string name="limits_recovery_rate_estimated">est. 3/min</string>
+    <string name="limits_recovery_rate_measured">~%1$s/min</string>
+    <string name="limits_duration_days_hours">%1$dd %2$dh</string>
+    <string name="limits_duration_days">%1$dd</string>
+    <string name="limits_duration_hours_minutes">%1$dh %2$dm</string>
+    <string name="limits_duration_hours">%1$dh</string>
+    <string name="limits_duration_minutes">%1$dm</string>
 
 
     <string name="pagination_count">count</string>

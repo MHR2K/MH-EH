@@ -1059,6 +1059,17 @@
     <string name="reset_cost">重置成本 %s</string>
     <string name="ip_base_limits">基於 IP 的配額</string>
     <string name="limit_unneed_reset">目前無需重置配額，請在重新整理後再試～</string>
+    <string name="limits_recovery_full">配額已滿，無需恢復</string>
+    <string name="limits_recovery_eta_done">預計已回滿，點擊重新整理</string>
+    <string name="limits_recovery_eta">約%1$s後回滿</string>
+    <string name="limits_recovery_eta_time">預計 %1$s 回滿</string>
+    <string name="limits_recovery_rate_estimated">估算 3/分</string>
+    <string name="limits_recovery_rate_measured">實測 %1$s/分</string>
+    <string name="limits_duration_days_hours">%1$d天%2$d小時</string>
+    <string name="limits_duration_days">%1$d天</string>
+    <string name="limits_duration_hours_minutes">%1$d小時%2$d分鐘</string>
+    <string name="limits_duration_hours">%1$d小時</string>
+    <string name="limits_duration_minutes">%1$d分鐘</string>
 
     <string name="pagination_count">數量</string>
     <string name="pagination_page_and_item">r/p</string>
