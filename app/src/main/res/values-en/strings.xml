@@ -416,6 +416,8 @@
     <string name="archiver_download_resume">Resume</string>
     <string name="archiver_download_paused">Paused</string>
     <string name="archiver_download_restart_no_range">Server does not support resume; restarting download</string>
+    <string name="archiver_download_cancel">Cancel download</string>
+    <string name="archiver_download_cancel_confirm">Canceling will delete the partially downloaded archive. Continue?</string>
     <string name="download_speed_text">%s</string>
     <string name="download_speed_text_2">%1$s, %2$s left</string>
     <string name="remember_download_label">Remember download label</string>
@@ -490,6 +492,10 @@
     <string name="page_menu_share">@string/share</string>
     <string name="page_menu_save">Save</string>
     <string name="page_menu_save_to">Save to...</string>
+    <string name="page_menu_save_origin">Save original</string>
+    <string name="page_menu_save_origin_to">Save original to …</string>
+    <string name="page_menu_save_origin_loading">Fetching original image…</string>
+    <string name="page_menu_save_origin_already">This image is already original</string>
     <string name="page_menu_add_bookmark">Add a bookmark</string>
     <string name="gallery_menu_title">Menu</string>
     <string name="share_image">Share image</string>
@@ -843,7 +849,7 @@
     <string name="download_label_archiver">Archiver</string>
     <string name="cookie_in_clipboard_incorrect">Cookie format is incorrect</string>
     <string name="settings_download_timeout">Download timeout</string>
-    <string name="download_timeout_unlimited">Default (10 s)</string>
+    <string name="download_timeout_unlimited">Unlimited</string>
     <string name="settings_download_timeout_summary">%s(S),Maximum time allowed to download an image.</string>
     <string name="have_new_version">Click to see new gallery version</string>
     <string name="archiver_downloading">Arc Downloading %s</string>

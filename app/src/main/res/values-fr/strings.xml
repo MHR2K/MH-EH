@@ -414,6 +414,8 @@
     <string name="archiver_download_resume">Reprendre</string>
     <string name="archiver_download_paused">En pause</string>
     <string name="archiver_download_restart_no_range">Le serveur ne prend pas en charge la reprise ; le téléchargement redémarre</string>
+    <string name="archiver_download_cancel">Annuler le téléchargement</string>
+    <string name="archiver_download_cancel_confirm">L\'annulation supprimera l\'archive partiellement téléchargée. Continuer ?</string>
     <string name="download_speed_text">%s</string>
     <string name="download_speed_text_2">%1$s, encore %2$s</string>
     <string name="remember_download_label">Enregistrer le label de téléchargement</string>
@@ -471,6 +473,10 @@
     <string name="page_menu_refresh">@string/refresh</string>
     <string name="page_menu_share">@string/share</string>
     <string name="page_menu_save">Enregistrer</string>
+    <string name="page_menu_save_origin">Enregistrer l\'original</string>
+    <string name="page_menu_save_origin_to">Enregistrer l\'original sous…</string>
+    <string name="page_menu_save_origin_loading">Récupération de l\'image originale…</string>
+    <string name="page_menu_save_origin_already">Cette image est déjà l\'originale</string>
     <string name="page_menu_add_bookmark">Ajouter un signet</string>
     <string name="gallery_menu_title">Menu</string>
     <string name="share_image">Partager l\'image</string>
@@ -864,7 +870,7 @@
     <string name="download_label_archiver">Archiver</string>
     <string name="cookie_in_clipboard_incorrect">Le format du cookie est incorrect</string>
     <string name="settings_download_timeout">Délai d\'expiration du téléchargement</string>
-    <string name="download_timeout_unlimited">Par défaut (10 s)</string>
+    <string name="download_timeout_unlimited">Illimité</string>
     <string name="settings_download_timeout_summary">%s (S), Temps maximum autorisé pour télécharger une image.</string>
     <string name="have_new_version">Cliquez pour voir la nouvelle version de la galerie</string>
     <string name="archiver_downloading">Téléchargement d\'archive %s</string>

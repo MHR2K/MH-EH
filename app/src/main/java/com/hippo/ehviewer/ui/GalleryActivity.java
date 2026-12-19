@@ -23,6 +23,7 @@ import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -68,6 +69,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.hippo.android.resource.AttrResources;
+import com.hippo.content.FileProvider;
 import com.hippo.ehviewer.AppConfig;
 import com.hippo.ehviewer.EhApplication;
 import com.hippo.ehviewer.EhDB;
@@ -83,6 +85,7 @@ import com.hippo.ehviewer.gallery.DirGalleryProvider;
 import com.hippo.ehviewer.gallery.EhGalleryProvider;
 import com.hippo.ehviewer.gallery.GalleryProvider2;
 import com.hippo.ehviewer.spider.SpiderDen;
+import com.hippo.ehviewer.spider.SpiderQueen;
 import com.hippo.ehviewer.widget.GalleryGuideView;
 import com.hippo.ehviewer.widget.GalleryHeader;
 import com.hippo.ehviewer.widget.ReversibleSeekBar;
@@ -93,8 +96,10 @@ import com.hippo.lib.glview.view.GLRootView;
 import com.hippo.unifile.UniFile;
 import com.hippo.ehviewer.util.ReadingRefreshRate;
 import com.hippo.util.ExceptionUtils;
+import com.hippo.util.IoThreadPoolExecutor;
 import com.hippo.util.SystemUiHelper;
 import com.hippo.widget.ColorView;
+import com.hippo.widget.ProgressView;
 import com.hippo.lib.yorozuya.AnimationUtils;
 import com.hippo.lib.yorozuya.ConcurrentPool;
 import com.hippo.lib.yorozuya.IOUtils;
@@ -113,6 +118,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -177,6 +183,12 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
     private TextView mRightText;
     @Nullable
     private ReversibleSeekBar mSeekBar;
+    @Nullable
+    private View mOriginSaveLoading;
+    @Nullable
+    private ProgressView mOriginSaveProgress;
+    @Nullable
+    private SpiderQueen.OriginSaveControl mOriginSaveControl;
 
     private ObjectAnimator mSeekBarPanelAnimator;
     private ObjectAnimator mAutoTransferAnimator;
@@ -556,6 +568,11 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         }
 
         mMaskView = (ColorView) ViewUtils.$$(this, R.id.mask);
+        mOriginSaveLoading = ViewUtils.$$(this, R.id.origin_save_loading);
+        mOriginSaveProgress = (ProgressView) ViewUtils.$$(this, R.id.origin_save_progress);
+        mOriginSaveLoading.setOnTouchListener((v, event) -> true);
+        mOriginSaveLoading.setOnGenericMotionListener((v, event) -> true);
+        ViewUtils.$$(this, R.id.origin_save_cancel).setOnClickListener(v -> cancelOriginSave());
         mClock = ViewUtils.$$(this, R.id.clock);
         mProgress = (TextView) ViewUtils.$$(this, R.id.progress);
         mBattery = ViewUtils.$$(this, R.id.battery);
@@ -676,6 +693,9 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         }
 
         mMaskView = null;
+        mOriginSaveLoading = null;
+        mOriginSaveProgress = null;
+        mOriginSaveControl = null;
         mClock = null;
         mProgress = null;
         mBattery = null;
@@ -702,6 +722,9 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
 
     @Override
     public void onBackPressed() {
+        if (isOriginSaveLoading()) {
+            return;
+        }
         Intent intent = new Intent();
         intent.putExtra("info", mGalleryInfo);
         setResult(LOCAL_GALLERY_INFO_CHANGE, intent);
@@ -770,6 +793,9 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (isOriginSaveLoading()) {
+            return true;
+        }
         if (mGalleryView == null) {
             return super.onKeyDown(keyCode, event);
         }
@@ -830,6 +856,9 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (isOriginSaveLoading()) {
+            return true;
+        }
         // Check volume
         if (Settings.getVolumePage()) {
             if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
@@ -1212,8 +1241,8 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             return;
         }
 
-        File dir = AppConfig.getExternalTempDir();
-        if (null == dir) {
+        File dir = new File(getCacheDir(), "shared-pages/" + UUID.randomUUID());
+        if (!dir.mkdirs()) {
             Toast.makeText(this, R.string.error_cant_create_temp_file, Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1223,7 +1252,7 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             return;
         }
         String filename = file.getName();
-        if (filename == null) {
+        if (filename == null || file.length() <= 0) {
             Toast.makeText(this, R.string.error_cant_save_image, Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1234,9 +1263,13 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             mimeType = "image/jpeg";
         }
 
+        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider",
+                new File(dir, filename));
         Intent intent = new Intent(Intent.ACTION_SEND);
-        intent.putExtra(Intent.EXTRA_STREAM, file.getUri());
+        intent.putExtra(Intent.EXTRA_STREAM, uri);
         intent.setType(mimeType);
+        intent.setClipData(ClipData.newRawUri(filename, uri));
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
         try {
             startActivity(Intent.createChooser(intent, getString(R.string.share_image)));
@@ -1244,6 +1277,144 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             ExceptionUtils.throwIfFatal(e);
             Toast.makeText(this, R.string.error_cant_find_activity, Toast.LENGTH_SHORT).show();
         }
+    }
+
+    /**
+     * 把当前页的站点原图保存到相册目录，或先下到缓存再交给用户选路径。
+     * 下载在后台进行，全屏显示进度，可能消耗 GP，不会改阅读缓存。页面没有原图链接时改为保存当前阅读图。
+     */
+    private void saveOriginalImage(int page, boolean pickLocation) {
+        if (!(mGalleryProvider instanceof EhGalleryProvider)) {
+            return;
+        }
+        final EhGalleryProvider provider = (EhGalleryProvider) mGalleryProvider;
+        showOriginSaveLoading();
+        final SpiderQueen.OriginSaveControl control = new SpiderQueen.OriginSaveControl();
+        mOriginSaveControl = control;
+        final String filename = provider.getImageFilename(page) + "-origin";
+        IoThreadPoolExecutor.Companion.getInstance().execute(() -> {
+            control.attachWorker(Thread.currentThread());
+            try {
+                File dir = pickLocation ? getCacheDir() : AppConfig.getExternalImageDir();
+                if (dir == null) {
+                    SimpleHandler.getInstance().post(() -> {
+                        hideOriginSaveLoading();
+                        if (!isFinishing()) {
+                            Toast.makeText(GalleryActivity.this, R.string.error_cant_save_image, Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                    return;
+                }
+                SpiderQueen.OriginSaveResult result = provider.saveOrigin(page, UniFile.fromFile(dir), filename,
+                        (percent, lengthKnown) -> SimpleHandler.getInstance().post(() ->
+                                updateOriginSaveProgress(percent, lengthKnown)),
+                        control);
+                SimpleHandler.getInstance().post(() -> deliverOriginSave(page, pickLocation, result));
+            } finally {
+                Thread.interrupted();
+            }
+        });
+    }
+
+    /**
+     * 取消正在进行的原图保存，并立刻收起加载层。
+     */
+    private void cancelOriginSave() {
+        SpiderQueen.OriginSaveControl control = mOriginSaveControl;
+        if (control != null) {
+            control.cancel();
+        }
+        hideOriginSaveLoading();
+    }
+
+    /**
+     * 原图保存进行中时盖住阅读页，先显示不定进度。没有加载层时不做任何事。
+     */
+    private void showOriginSaveLoading() {
+        if (mOriginSaveLoading == null || mOriginSaveProgress == null) {
+            return;
+        }
+        mOriginSaveProgress.setIndeterminate(true);
+        mOriginSaveLoading.setVisibility(View.VISIBLE);
+    }
+
+    /**
+     * 关掉原图保存的全屏加载层。下载结束、失败或改走普通保存之前调用。
+     */
+    private void hideOriginSaveLoading() {
+        if (mOriginSaveLoading != null) {
+            mOriginSaveLoading.setVisibility(View.GONE);
+        }
+    }
+
+    /**
+     * 原图全屏加载是否还盖在阅读页上。用来拦住返回和翻页。
+     */
+    private boolean isOriginSaveLoading() {
+        return mOriginSaveLoading != null && mOriginSaveLoading.getVisibility() == View.VISIBLE;
+    }
+
+    /**
+     * 按已下载比例更新圆形进度。总长度未知时保持不定进度，加载层已关闭则忽略。
+     * ProgressView 的进度是 0 到 1。
+     */
+    private void updateOriginSaveProgress(int percent, boolean lengthKnown) {
+        if (!isOriginSaveLoading() || mOriginSaveProgress == null) {
+            return;
+        }
+        if (lengthKnown) {
+            mOriginSaveProgress.setIndeterminate(false);
+            mOriginSaveProgress.setProgress(percent / 100f);
+        } else {
+            mOriginSaveProgress.setIndeterminate(true);
+        }
+    }
+
+    /**
+     * 在主线程处理原图保存结果：没有原图链接时退回普通保存，选路径时再打开文档选择器。
+     */
+    private void deliverOriginSave(int page, boolean pickLocation, SpiderQueen.OriginSaveResult result) {
+        hideOriginSaveLoading();
+        mOriginSaveControl = null;
+        if (isFinishing() || result.cancelled) {
+            return;
+        }
+        if (result.noOrigin) {
+            Toast.makeText(this, R.string.page_menu_save_origin_already, Toast.LENGTH_SHORT).show();
+            if (pickLocation) {
+                saveImageTo(page);
+            } else {
+                saveImage(page);
+            }
+            return;
+        }
+        if (result.file == null) {
+            Toast.makeText(this,
+                    result.error != null ? result.error : getString(R.string.error_cant_save_image),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (pickLocation) {
+            String savedName = result.file.getName();
+            if (savedName == null) {
+                Toast.makeText(this, R.string.error_cant_save_image, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            mCacheFileName = savedName;
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            intent.putExtra(Intent.EXTRA_TITLE, savedName);
+            try {
+                startActivityForResult(intent, WRITE_REQUEST_CODE);
+            } catch (Throwable e) {
+                ExceptionUtils.throwIfFatal(e);
+                Toast.makeText(this, R.string.error_cant_find_activity, Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        Toast.makeText(this, getString(R.string.image_saved, result.file.getUri()), Toast.LENGTH_SHORT).show();
+        sendBroadcast(new Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, result.file.getUri()));
     }
 
     private void saveImage(int page) {
@@ -1378,7 +1549,25 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         builder.setTitle(resources.getString(R.string.page_menu_title, page + 1));
 
         final CharSequence[] items;
-        items = new CharSequence[]{getString(R.string.page_menu_refresh), getString(R.string.page_menu_share), getString(R.string.page_menu_save), getString(R.string.page_menu_save_to), getString(R.string.page_menu_mark_last_and_remove_ads)};
+        if (mGalleryProvider instanceof EhGalleryProvider && Settings.isLogin()) {
+            items = new CharSequence[]{
+                    getString(R.string.page_menu_refresh),
+                    getString(R.string.page_menu_share),
+                    getString(R.string.page_menu_save),
+                    getString(R.string.page_menu_save_to),
+                    getString(R.string.page_menu_mark_last_and_remove_ads),
+                    getString(R.string.page_menu_save_origin),
+                    getString(R.string.page_menu_save_origin_to)
+            };
+        } else {
+            items = new CharSequence[]{
+                    getString(R.string.page_menu_refresh),
+                    getString(R.string.page_menu_share),
+                    getString(R.string.page_menu_save),
+                    getString(R.string.page_menu_save_to),
+                    getString(R.string.page_menu_mark_last_and_remove_ads)
+            };
+        }
         pageDialogListener(builder, items, page);
         builder.show();
     }
@@ -1405,6 +1594,12 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
                     break;
                 case 4: // Mark as last page and remove ads
                     markLastPageAndRemoveAds(page);
+                    break;
+                case 5: // Save original
+                    saveOriginalImage(page, false);
+                    break;
+                case 6: // Save original to
+                    saveOriginalImage(page, true);
                     break;
             }
         });

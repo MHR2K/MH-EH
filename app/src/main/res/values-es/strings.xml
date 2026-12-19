@@ -415,6 +415,8 @@
     <string name="archiver_download_resume">Reanudar</string>
     <string name="archiver_download_paused">En pausa</string>
     <string name="archiver_download_restart_no_range">El servidor no admite reanudar; se reinicia la descarga</string>
+    <string name="archiver_download_cancel">Cancelar descarga</string>
+    <string name="archiver_download_cancel_confirm">Al cancelar se eliminará el archivo parcialmente descargado. ¿Continuar?</string>
     <string name="download_speed_text">%s</string>
     <string name="download_speed_text_2">%1$s, %2$s restantes</string>
     <string name="remember_download_label">Recordar etiqueta de descarga</string>
@@ -465,6 +467,10 @@
     <string name="page_menu_share">@string/share</string>
     <string name="page_menu_save">Guardar</string>
     <string name="page_menu_save_to">Guardar en…</string>
+    <string name="page_menu_save_origin">Guardar original</string>
+    <string name="page_menu_save_origin_to">Guardar original en…</string>
+    <string name="page_menu_save_origin_loading">Obteniendo imagen original…</string>
+    <string name="page_menu_save_origin_already">Esta imagen ya es original</string>
     <string name="page_menu_add_bookmark">Añadir a marcadores</string>
     <string name="gallery_menu_title">Menú</string>
     <string name="share_image">Compartir imagen</string>
@@ -882,7 +888,7 @@
     <string name="download_label_archiver">Archiver</string>
     <string name="cookie_in_clipboard_incorrect">El formato de la cookie es incorrecto</string>
     <string name="settings_download_timeout">Tiempo de espera de descarga</string>
-    <string name="download_timeout_unlimited">Predeterminado (10 s)</string>
+    <string name="download_timeout_unlimited">Ilimitado</string>
     <string name="settings_download_timeout_summary">%s(S), tiempo máximo permitido para descargar una imagen.</string>
     <string name="have_new_version">Haga clic para ver la nueva versión de la galería</string>
     <string name="archiver_downloading">Descargando archivo %s</string>

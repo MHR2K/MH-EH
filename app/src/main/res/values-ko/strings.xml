@@ -432,6 +432,8 @@
     <string name="archiver_download_resume">재개</string>
     <string name="archiver_download_paused">일시정지됨</string>
     <string name="archiver_download_restart_no_range">서버가 이어받기를 지원하지 않아 다운로드를 다시 시작합니다</string>
+    <string name="archiver_download_cancel">다운로드 취소</string>
+    <string name="archiver_download_cancel_confirm">취소하면 다운로드된 아카이브 파일이 삭제됩니다. 계속할까요?</string>
     <string name="download_speed_text">%s</string>
     <string name="download_speed_text_2">%1$s, %2$s 남음</string>
     <string name="remember_download_label">다운로드 레이블 기억</string>
@@ -508,6 +510,10 @@
     <string name="page_menu_share">@string/share</string>
     <string name="page_menu_save">저장</string>
     <string name="page_menu_save_to">다른 이름으로 저장</string>
+    <string name="page_menu_save_origin">원본 저장</string>
+    <string name="page_menu_save_origin_to">원본으로 저장…</string>
+    <string name="page_menu_save_origin_loading">원본 이미지 가져오는 중…</string>
+    <string name="page_menu_save_origin_already">현재 이미지는 이미 원본입니다</string>
     <string name="page_menu_add_bookmark">북마크에 추가</string>
     <string name="gallery_menu_title">메뉴</string>
     <string name="share_image">이미지 공유</string>
@@ -934,7 +940,7 @@
     <string name="download_label_archiver">아카이버</string>
     <string name="cookie_in_clipboard_incorrect">쿠키 형식이 올바르지 않습니다</string>
     <string name="settings_download_timeout">다운로드 타임아웃</string>
-    <string name="download_timeout_unlimited">기본값(10초)</string>
+    <string name="download_timeout_unlimited">무제한</string>
     <string name="settings_download_timeout_summary">%s(초), 이미지 다운로드에 허용되는 최대 시간.</string>
     <string name="have_new_version">새 갤러리 버전 보기</string>
     <string name="appwidget_text">예제</string>

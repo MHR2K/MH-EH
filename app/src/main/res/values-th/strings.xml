@@ -424,6 +424,8 @@
     <string name="archiver_download_resume">ทำต่อ</string>
     <string name="archiver_download_paused">หยุดชั่วคราวแล้ว</string>
     <string name="archiver_download_restart_no_range">เซิร์ฟเวอร์ไม่รองรับการดาวน์โหลดต่อ จะเริ่มดาวน์โหลดใหม่</string>
+    <string name="archiver_download_cancel">ยกเลิกการดาวน์โหลด</string>
+    <string name="archiver_download_cancel_confirm">การยกเลิกจะลบไฟล์เก็บถาวรที่ดาวน์โหลดไปแล้ว ต้องการดำเนินการต่อหรือไม่?</string>
     <string name="download_speed_text">%s</string>
     <string name="download_speed_text_2">%1$s, เหลือ %2$s</string>
     <string name="remember_download_label">จดจำป้ายชื่อดาวน์โหลด</string>
@@ -498,6 +500,10 @@
     <string name="page_menu_share">แชร์</string>
     <string name="page_menu_save">บันทึก</string>
     <string name="page_menu_save_to">บันทึกลงที่…</string>
+    <string name="page_menu_save_origin">บันทึกภาพต้นฉบับ</string>
+    <string name="page_menu_save_origin_to">บันทึกภาพต้นฉบับไปที่…</string>
+    <string name="page_menu_save_origin_loading">กำลังดึงภาพต้นฉบับ…</string>
+    <string name="page_menu_save_origin_already">ภาพปัจจุบันเป็นต้นฉบับอยู่แล้ว</string>
     <string name="page_menu_add_bookmark">เพิ่มบุคมาร์ก</string>
     <string name="gallery_menu_title">เมนู</string>
     <string name="share_image">แชร์รูปภาพ</string>
@@ -861,7 +867,7 @@
     <string name="download_label_archiver">Archiver</string>
     <string name="cookie_in_clipboard_incorrect">รูปแบบ Cookie ไม่ถูกต้อง</string>
     <string name="settings_download_timeout">หมดเวลาการดาวน์โหลด</string>
-    <string name="download_timeout_unlimited">ค่าเริ่มต้น (10 วินาที)</string>
+    <string name="download_timeout_unlimited">ไม่จำกัด</string>
     <string name="settings_download_timeout_summary">%s(วินาที), เวลาสูงสุดที่อนุญาตให้ดาวน์โหลดรูปภาพหนึ่งรูป</string>
     <string name="have_new_version">คลิกเพื่อดูเวอร์ชั่นแกลเลอรี่ใหม่</string>
     <string name="appwidget_text">ตัวอย่าง</string>

@@ -364,6 +364,8 @@
     <string name="archiver_download_resume">Fortsetzen</string>
     <string name="archiver_download_paused">Pausiert</string>
     <string name="archiver_download_restart_no_range">Der Server unterstützt kein Fortsetzen; Download wird neu gestartet</string>
+    <string name="archiver_download_cancel">Download abbrechen</string>
+    <string name="archiver_download_cancel_confirm">Beim Abbrechen wird die teilweise heruntergeladene Archivdatei gelöscht. Fortfahren?</string>
     <string name="download_speed_text">%s</string>
     <string name="download_speed_text_2">%1$s, noch %2$s übrig</string>
     <string name="remember_download_label">Download-Etikette merken</string>
@@ -418,6 +420,10 @@
     <string name="page_menu_share">@string/share</string>
     <string name="page_menu_save">Speichern</string>
     <string name="page_menu_save_to">Speichern unter …</string>
+    <string name="page_menu_save_origin">Original speichern</string>
+    <string name="page_menu_save_origin_to">Original speichern unter …</string>
+    <string name="page_menu_save_origin_loading">Originalbild wird geladen…</string>
+    <string name="page_menu_save_origin_already">Dieses Bild ist bereits das Original</string>
     <string name="page_menu_add_bookmark">Zu Lesezeichen hinzufügen</string>
     <string name="gallery_menu_title">Menü</string>
     <string name="share_image">Das Bild teilen</string>
@@ -880,7 +886,7 @@
     <string name="download_label_archiver">Archiver</string>
     <string name="cookie_in_clipboard_incorrect">Cookie-Format ist falsch</string>
     <string name="settings_download_timeout">Download-Timeout</string>
-    <string name="download_timeout_unlimited">Standard (10 s)</string>
+    <string name="download_timeout_unlimited">Unbegrenzt</string>
     <string name="settings_download_timeout_summary">%s(S), Maximale Zeit zum Herunterladen eines Bildes.</string>
     <string name="have_new_version">Klicken, um neue Galerieversion zu sehen</string>
     <string name="archiver_downloading">Archiv wird heruntergeladen %s</string>

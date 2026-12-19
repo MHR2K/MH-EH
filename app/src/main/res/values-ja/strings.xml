@@ -396,6 +396,8 @@
     <string name="archiver_download_resume">再開</string>
     <string name="archiver_download_paused">一時停止中</string>
     <string name="archiver_download_restart_no_range">サーバーはレジュームに対応していないため、ダウンロードをやり直します</string>
+    <string name="archiver_download_cancel">ダウンロードをキャンセル</string>
+    <string name="archiver_download_cancel_confirm">キャンセルするとダウンロード済みのアーカイブは削除されます。よろしいですか？</string>
     <string name="download_speed_text">%s</string>
     <string name="download_speed_text_2">%1$s、残り %2$s</string>
     <string name="remember_download_label">ダウンロードラベルを記憶する</string>
@@ -463,6 +465,10 @@
     <string name="page_menu_share">@string/share</string>
     <string name="page_menu_save">保存</string>
     <string name="page_menu_save_to">名前を付けて保存</string>
+    <string name="page_menu_save_origin">原画像を保存</string>
+    <string name="page_menu_save_origin_to">原画像を保存…</string>
+    <string name="page_menu_save_origin_loading">原画像を取得中…</string>
+    <string name="page_menu_save_origin_already">現在の画像は既に原画像です</string>
     <string name="page_menu_add_bookmark">ブックマークに追加</string>
     <string name="gallery_menu_title">メニュー</string>
     <string name="share_image">画像を共有</string>
@@ -896,7 +902,7 @@
     <string name="download_label_archiver">アーカイブ</string>
     <string name="cookie_in_clipboard_incorrect">Cookie の形式が正しくありません</string>
     <string name="settings_download_timeout">ダウンロードのタイムアウト</string>
-    <string name="download_timeout_unlimited">デフォルト（10秒）</string>
+    <string name="download_timeout_unlimited">無制限</string>
     <string name="settings_download_timeout_summary">画像のダウンロードを許可する最大時間 (%s 秒単位)</string>
     <string name="have_new_version">タップで新しいギャラリーのバージョンを表示</string>
     <string name="appwidget_text">例</string>

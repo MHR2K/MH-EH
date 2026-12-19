@@ -392,6 +392,8 @@
     <string name="archiver_download_resume">繼續</string>
     <string name="archiver_download_paused">已暫停</string>
     <string name="archiver_download_restart_no_range">伺服器不支援斷點續傳，將重新下載</string>
+    <string name="archiver_download_cancel">取消下載</string>
+    <string name="archiver_download_cancel_confirm">取消後將刪除已下載的檔案，確定嗎？</string>
     <string name="download_speed_text">%s</string>
     <string name="download_speed_text_2">%1$s，剩餘 %2$s</string>
     <string name="remember_download_label">記住下載標籤</string>
@@ -508,6 +510,10 @@
     <string name="page_menu_share">@string/share</string>
     <string name="page_menu_save">儲存</string>
     <string name="page_menu_save_to">儲存至 …</string>
+    <string name="page_menu_save_origin">儲存原圖</string>
+    <string name="page_menu_save_origin_to">儲存原圖至 …</string>
+    <string name="page_menu_save_origin_loading">正在取得原圖…</string>
+    <string name="page_menu_save_origin_already">目前圖片已是原圖</string>
     <string name="page_menu_add_bookmark">新增書籤</string>
     <string name="gallery_menu_title">選單</string>
     <string name="share_image">分享圖片</string>
@@ -1050,7 +1056,7 @@
     <string name="download_label_archiver">歸檔器</string>
     <string name="cookie_in_clipboard_incorrect">Cookie 格式不正確</string>
     <string name="settings_download_timeout">下載逾時</string>
-    <string name="download_timeout_unlimited">預設（10 秒）</string>
+    <string name="download_timeout_unlimited">無限制</string>
     <string name="settings_download_timeout_summary">%s（秒），允許下載一張圖片的最大時間。</string>
     <string name="have_new_version">點擊查看新圖庫版本</string>
     <string name="have_old_version">點擊查看舊圖庫版本</string>

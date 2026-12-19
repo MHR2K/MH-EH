@@ -223,6 +223,9 @@
     <string name="press_twice_exit">Press twice to exit</string>
     <string name="content_layout_restore_tip">Tap to retry</string>
     <string name="write_rationale">EhViewer will request WRITE_EXTERNAL_STORAGE permission for downloading gallery. Do you want to grant the permission?</string>
+    <string name="public_storage_permission_message">Grant file management permission to keep reading downloads saved in the public EhViewer folder. If you skip this, new downloads are saved in the app\'s private folder.</string>
+    <string name="public_storage_permission_grant">Grant</string>
+    <string name="public_storage_permission_later">Not now</string>
     <string name="you_rejected_me">It hurts</string>
     <string name="analytics_explain">Would you mind if the developer collected your device information and your usage? It will help the developer a lot.&lt;br&gt;&lt;br&gt;Data analysis service is provided by Google Analytics for Firebase. Its privacy policy can be found at &lt;a href=&quot;https://www.google.com/policies/privacy/&quot;&gt;https://www.google.com/policies/privacy/&lt;/a&gt;.&lt;br&gt;&lt;br&gt;If you agree to join data analysis, your device information and your usage will be collected, including but not limited to Android API version, equipment model, language residence, the application version, conversion time, function times. The developer promise that these information will NOT be collected, including phone number, e-mail address, IMEI.&lt;br&gt;&lt;br&gt;Your information will not be collected until you agree to join data analysis.&lt;br&gt;&lt;br&gt;The collected information will be analyzed by Google Analytics for Firebase. The analysis report can only be viewed by the developer of this application.</string>
     <string name="get_it">Got it</string>
@@ -589,6 +592,8 @@
     <string name="archiver_download_resume">Resume</string>
     <string name="archiver_download_paused">Paused</string>
     <string name="archiver_download_restart_no_range">Server does not support resume; restarting download</string>
+    <string name="archiver_download_cancel">Cancel download</string>
+    <string name="archiver_download_cancel_confirm">Canceling will delete the partially downloaded archive. Continue?</string>
     <string name="download_speed_text">%s</string>
     <string name="download_speed_text_2">%1$s, %2$s left</string>
     <string name="remember_download_label">Remember download label</string>
@@ -717,6 +722,10 @@
     <string name="page_menu_save">Save</string>
     <string name="page_menu_save_to">Save to …</string>
     <string name="page_menu_mark_last_and_remove_ads">Mark as last page and remove ads</string>
+    <string name="page_menu_save_origin">Save original</string>
+    <string name="page_menu_save_origin_to">Save original to …</string>
+    <string name="page_menu_save_origin_loading">Fetching original image…</string>
+    <string name="page_menu_save_origin_already">This image is already original</string>
     <string name="page_menu_add_bookmark">Add a bookmark</string>
     <string name="gallery_menu_title">Menu</string>
     <string name="share_image">Share image</string>
@@ -1375,7 +1384,7 @@
     <string name="download_label_archiver">Archiver</string>
     <string name="cookie_in_clipboard_incorrect">Cookie format is incorrect</string>
     <string name="settings_download_timeout">Download timeout</string>
-    <string name="download_timeout_unlimited">Default (10 s)</string>
+    <string name="download_timeout_unlimited">Unlimited</string>
     <string name="settings_download_timeout_summary">Abort the current image after %s s with no new data.</string>
     <string name="settings_download_timeout_summary_default">Abort the current image after the default 10 s with no new data.</string>
     <string name="have_new_version">Click to see new gallery version</string>

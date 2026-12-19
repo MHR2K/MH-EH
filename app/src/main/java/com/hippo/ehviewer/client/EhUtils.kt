@@ -161,18 +161,14 @@ object EhUtils {
         fuzzySearch: Boolean,
         ignoreCase: Boolean
     ): Boolean {
-        var titleB = gi.titleJpn + "" + gi.title
-        var searchKey = key
-
-        if (ignoreCase) {
-            titleB = titleB.lowercase()
-            searchKey = searchKey.lowercase()
-        }
+        val searchKey = if (ignoreCase) key.lowercase() else key
+        val title = gi.title.orEmpty().let { if (ignoreCase) it.lowercase() else it }
+        val titleJpn = gi.titleJpn.orEmpty().let { if (ignoreCase) it.lowercase() else it }
 
         return if (fuzzySearch) {
-            fuzzyContains(titleB, searchKey, 0.7)
+            fuzzyContains(title, searchKey, 0.7) || fuzzyContains(titleJpn, searchKey, 0.7)
         } else {
-            titleB.contains(searchKey)
+            title.contains(searchKey) || titleJpn.contains(searchKey)
         }
     }
 

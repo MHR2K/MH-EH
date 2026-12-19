@@ -112,14 +112,42 @@ public final class SpiderDen {
         }
     }
 
+    /**
+     * 回读已保存的下载目录名。清洗结果与原名相同时直接沿用。
+     * 主线程不访问存储，避免删除下载时在界面线程探测 SAF。
+     * 后台仅在旧目录不存在时改用清洗后的名字；旧目录还在则保持原名，避免已完成的下载被指到新文件夹。
+     * 清洗结果为空时退回 gid。
+     */
+    private static String reuseOrReplaceDownloadDirname(
+            GalleryInfo galleryInfo, UniFile parentDir, String dirname) {
+        String sanitized = FileUtils.sanitizeFilename(dirname);
+        if (sanitized.isEmpty()) {
+            sanitized = Long.toString(galleryInfo.gid);
+        }
+        if (sanitized.equals(dirname)) {
+            return dirname;
+        }
+        if (Looper.getMainLooper().getThread() == Thread.currentThread()) {
+            return dirname;
+        }
+        try {
+            UniFile existing = parentDir.findFile(dirname);
+            if (existing != null && existing.isDirectory()) {
+                return dirname;
+            }
+        } catch (Exception e) {
+            android.util.Log.w("SpiderDen", "Failed to check existing download directory", e);
+            return dirname;
+        }
+        EhDB.putDownloadDirname(galleryInfo.gid, sanitized);
+        return sanitized;
+    }
+
     @Nullable
     private static String findDownloadDirname(GalleryInfo galleryInfo, UniFile parentDir) {
         String dirname = EhDB.getDownloadDirname(galleryInfo.gid);
         if (null != dirname) {
-            // Some dirname may be invalid in some version
-            dirname = FileUtils.sanitizeFilename(dirname);
-            EhDB.putDownloadDirname(galleryInfo.gid, dirname);
-            return dirname;
+            return reuseOrReplaceDownloadDirname(galleryInfo, parentDir, dirname);
         }
 
         // Directory listing is slow on SAF and must not run on the main thread.
@@ -248,6 +276,13 @@ public final class SpiderDen {
             }
         }
         return index;
+    }
+
+    /**
+     * 返回当前 SpiderDen 的工作模式，供调用方在异步检查前后判断模式是否被切换。
+     */
+    public int getMode() {
+        return mMode;
     }
 
     public boolean isDownloadMode() {
@@ -597,6 +632,17 @@ public final class SpiderDen {
         } else {
             return false;
         }
+    }
+
+    /**
+     * 只检查本地是否已有这一页的图片，不做任何拷贝或删除。
+     * 阅读时用来在下载线程之外尽快把已下载的页标记为完成，
+     * 因此不能像 {@link #contain(int)} 那样在下载模式下触发缓存回拷。
+     *
+     * @param mode 调用方读到的当前模式，用于判断缓存是否需要计入
+     */
+    public boolean containsExistingImage(int index, @SpiderQueen.Mode int mode) {
+        return (mode == SpiderQueen.MODE_READ && containInCache(index)) || containInDownloadDir(index);
     }
 
     public boolean removeFromCache(int index) {

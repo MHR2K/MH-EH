@@ -81,7 +81,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayDeque;
@@ -91,34 +90,29 @@ import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Locale;
 import java.util.NoSuchElementException;
 import java.util.Queue;
 import java.util.Set;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingDeque;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.regex.Pattern;
 
 import okhttp3.Call;
 import okhttp3.Connection;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
-import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
-import okio.Buffer;
 import okio.BufferedSource;
 import okio.ForwardingSource;
 import okio.Okio;
@@ -143,8 +137,6 @@ public final class SpiderQueen implements Runnable {
             "/509.gif",
             "/509s.gif"
     };
-    private static final Pattern P_TOKEN_PATTERN = Pattern.compile("[0-9a-f]{10}");
-    private static final int SAME_URL_RETRY_LIMIT = 2;
     private static final SparseJLArray<SpiderQueen> sQueenMap = new SparseJLArray<>();
     @NonNull
     private final OkHttpClient mHttpClient;
@@ -205,20 +197,7 @@ public final class SpiderQueen implements Runnable {
     private long mLastPageRequestTime;
     private final AtomicBoolean mTriedMultiPageViewer = new AtomicBoolean(false);
 
-    /**
-     * 各次下载共用的空闲计时线程。任务只取消对应请求，不在这里读响应体。
-     */
-    private static final ScheduledExecutorService IDLE_TIMEOUT_SCHEDULER;
-
-    static {
-        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(2, runnable -> {
-            Thread thread = new Thread(runnable, "SpiderQueen-idle-timeout");
-            thread.setDaemon(true);
-            return thread;
-        });
-        executor.setRemoveOnCancelPolicy(true);
-        IDLE_TIMEOUT_SCHEDULER = executor;
-    }
+    private long receiveBytesBefore;
 
     private SpiderQueen(EhApplication application, @NonNull GalleryInfo galleryInfo) {
         mHttpClient = EhApplication.getOkHttpClient(application);
@@ -1026,14 +1005,17 @@ public final class SpiderQueen implements Runnable {
         }
 
         // Add to request
+        boolean checkLocalFirst = false;
         synchronized (mRequestPageQueue) {
             if (state == STATE_NONE) {
                 if (force) {
                     mForceRequestPageQueue.add(index);
                 } else {
                     // LIFO：最近可见页插队到队首，优先于历史滚动请求
+                    // 同时另派一个 IO 任务，本地已有图片时直接把这一页标记完成，不必等被下载任务占满的 worker
                     mRequestPageQueue.remove(index);
                     mRequestPageQueue.addFirst(index);
+                    checkLocalFirst = true;
                 }
             }
 
@@ -1052,6 +1034,11 @@ public final class SpiderQueen implements Runnable {
                     }
                 }
             }
+        }
+
+        if (checkLocalFirst) {
+            // 本地已有图片的页直接在 IO 线程标记完成，不必占用下载 worker 的名额
+            IoThreadPoolExecutor.Companion.getInstance().execute(() -> checkLocalPage(index));
         }
 
         Object result;
@@ -1087,6 +1074,63 @@ public final class SpiderQueen implements Runnable {
         tryToEnsureWorkers();
 
         return result;
+    }
+
+    /**
+     * 在 IO 线程确认这一页本地是否已有图片。
+     * 已下载或已缓存的页直接标记完成，后续由 listener 回到 GL 线程重新请求进入解码队列；
+     * 该页在调用前已照常排入请求队列，本地缺失时无需额外处理，worker 会自行下载。
+     * 运行期间状态可能被强制刷新或 cancel 改变，因此标记完成前复查状态。
+     *
+     * @param index 页号
+     */
+    private void checkLocalPage(int index) {
+        if (mQueenThread == null) {
+            return;
+        }
+        int[] pageStateArray = mPageStateArray;
+        if (pageStateArray == null || index < 0 || index >= pageStateArray.length) {
+            // 总页数尚未就绪时 worker 会按原流程处理，这里不介入
+            return;
+        }
+        // 期间可能已被强制请求、取消或其它请求处理
+        if (STATE_NONE != getPageState(index)) {
+            return;
+        }
+
+        int mode = mSpiderDen.getMode();
+        if (!mSpiderDen.containsExistingImage(index, mode)) {
+            return;
+        }
+
+        // 文件检查耗时，不能放在状态锁内；拿到结果后再原子地确认这一页仍是待处理状态，
+        // 否则可能把已经交给下载线程的页覆盖成完成
+        if (markPageFinishedIfNone(index, pageStateArray)) {
+            // 已经从请求队列消失，避免 worker 再取一次；worker 侧的状态检查也能兜住
+            synchronized (mRequestPageQueue) {
+                mRequestPageQueue.remove(index);
+                mRequestPageQueue2.remove(index);
+            }
+            // 通知放在锁外，避免 listener 回主流程时再抢状态锁
+            notifyPageSuccess(index);
+        }
+    }
+
+    /**
+     * 仅当这一页仍是待处理状态时把它标记为已完成，并同步完成计数与进度清理。
+     * 标记与判定必须在同一把状态锁内完成，调用方负责在锁外发通知。
+     *
+     * @param expectedArray 调用方读取状态时看到的状态数组，用来发现数组已被重建
+     * @return true 表示本次成功把该页标记为完成
+     */
+    private boolean markPageFinishedIfNone(int index, int[] expectedArray) {
+        synchronized (mPageStateLock) {
+            if (mPageStateArray != expectedArray || expectedArray[index] != STATE_NONE) {
+                return false;
+            }
+            applyPageStateLocked(index, STATE_FINISHED, null);
+            return true;
+        }
     }
 
     private void ensureWorkers() {
@@ -1178,6 +1222,320 @@ public final class SpiderQueen implements Runnable {
             pipe.release();
             IOUtils.closeQuietly(os);
         }
+    }
+
+    /**
+     * 单页原图的保存结果。成功时 {@link #file} 是已经写到调用方目录的文件；
+     * {@link #noOrigin} 表示页面没有原图链接，当前阅读图就是原图；
+     * {@link #cancelled} 表示用户取消，不当成失败；
+     * {@link #error} 是失败原因。这个结果不表示阅读缓存被改过。
+     */
+    public static final class OriginSaveResult {
+        @Nullable
+        public final UniFile file;
+        public final boolean noOrigin;
+        public final boolean cancelled;
+        @Nullable
+        public final String error;
+
+        private OriginSaveResult(@Nullable UniFile file, boolean noOrigin, boolean cancelled, @Nullable String error) {
+            this.file = file;
+            this.noOrigin = noOrigin;
+            this.cancelled = cancelled;
+            this.error = error;
+        }
+
+        @NonNull
+        public static OriginSaveResult success(@NonNull UniFile file) {
+            return new OriginSaveResult(file, false, false, null);
+        }
+
+        @NonNull
+        public static OriginSaveResult noOrigin() {
+            return new OriginSaveResult(null, true, false, null);
+        }
+
+        @NonNull
+        public static OriginSaveResult cancelled() {
+            return new OriginSaveResult(null, false, true, null);
+        }
+
+        @NonNull
+        public static OriginSaveResult failure(@Nullable String error) {
+            return new OriginSaveResult(null, false, false, error);
+        }
+    }
+
+    /**
+     * 原图下载进度。在下载线程回调。{@code percent} 为 0 到 100；
+     * {@code lengthKnown} 为 false 时响应没有总长度。
+     */
+    public interface OriginSaveProgressListener {
+        void onProgress(int percent, boolean lengthKnown);
+    }
+
+    /**
+     * 一次原图保存的取消开关。取消会中断当前请求，并让保存线程在检查点停下来。
+     */
+    public static final class OriginSaveControl {
+        private final AtomicBoolean mCancelled = new AtomicBoolean();
+        private final AtomicReference<Call> mCall = new AtomicReference<>();
+        private volatile Thread mWorker;
+
+        /**
+         * 绑定执行保存的线程。若此时已经取消，立刻中断该线程。
+         */
+        public void attachWorker(@NonNull Thread worker) {
+            mWorker = worker;
+            if (mCancelled.get()) {
+                worker.interrupt();
+            }
+        }
+
+        /**
+         * 标记取消并中断正在进行的请求。
+         */
+        public void cancel() {
+            mCancelled.set(true);
+            Thread worker = mWorker;
+            if (worker != null) {
+                worker.interrupt();
+            }
+            Call current = mCall.get();
+            if (current != null) {
+                current.cancel();
+            }
+        }
+
+        /**
+         * 是否已经取消。
+         */
+        public boolean isCancelled() {
+            return mCancelled.get();
+        }
+
+        /**
+         * 供页面请求登记当前 {@link Call}，取消时能把它停掉。
+         */
+        @NonNull
+        AtomicReference<Call> callSlot() {
+            return mCall;
+        }
+
+        /**
+         * 登记跳转或图片下载的请求。若已经取消，立刻取消这个请求。
+         */
+        void bind(@NonNull Call call) {
+            mCall.set(call);
+            if (mCancelled.get() || Thread.currentThread().isInterrupted()) {
+                call.cancel();
+            }
+        }
+
+        /**
+         * 请求结束后移除登记，避免取消到下一次请求。
+         */
+        void unbind(@NonNull Call call) {
+            mCall.compareAndSet(call, null);
+        }
+    }
+
+    /**
+     * 请求指定页的站点原图并写到 {@code dir}，文件名是 {@code filename} 加上图片扩展名。
+     * 会拉取页面并跟随原图跳转，可能消耗 GP。不写入阅读缓存，也不修改页状态。
+     * {@code progressListener} 只在写出图片字节时回调，可为 null。
+     * {@code control} 用于取消本次请求，可为 null。
+     */
+    @NonNull
+    public OriginSaveResult saveOrigin(int index, @NonNull UniFile dir, @NonNull String filename,
+                                       @Nullable OriginSaveProgressListener progressListener,
+                                       @Nullable OriginSaveControl control) {
+        if (isOriginSaveCancelled(control)) {
+            return OriginSaveResult.cancelled();
+        }
+        String pToken = getPTokenFromInternet(index);
+        if (isOriginSaveCancelled(control)) {
+            return OriginSaveResult.cancelled();
+        }
+        if (pToken == null || SpiderInfo.TOKEN_FAILED.equals(pToken)) {
+            return OriginSaveResult.failure(GetText.getString(R.string.error_get_ptoken_error));
+        }
+
+        long gid = mGalleryInfo.gid;
+        String pageUrl = EhUrl.getPageUrl(gid, index, pToken);
+        GalleryPageParser.Result pageResult;
+        try {
+            pageResult = EhEngine.getGalleryPage(null, mHttpClient, pageUrl, gid, mGalleryInfo.token,
+                    control == null ? null : control.callSlot());
+        } catch (Throwable e) {
+            if (isOriginSaveCancelled(control)) {
+                return OriginSaveResult.cancelled();
+            }
+            ExceptionUtils.throwIfFatal(e);
+            return OriginSaveResult.failure(ExceptionUtils.getReadableString(e));
+        }
+        if (isOriginSaveCancelled(control)) {
+            return OriginSaveResult.cancelled();
+        }
+        if (pageResult.imageUrl != null && StringUtils.endsWith(pageResult.imageUrl, URL_509_SUFFIX_ARRAY)) {
+            return OriginSaveResult.failure(GetText.getString(R.string.error_509));
+        }
+        if (TextUtils.isEmpty(pageResult.originImageUrl)) {
+            return OriginSaveResult.noOrigin();
+        }
+
+        String targetImageUrl = pageResult.originImageUrl;
+        if (!TextUtils.isEmpty(pageResult.skipHathKey)) {
+            if (targetImageUrl.contains("?")) {
+                targetImageUrl = targetImageUrl + "&nl=" + pageResult.skipHathKey;
+            } else {
+                targetImageUrl = targetImageUrl + "?nl=" + pageResult.skipHathKey;
+            }
+        }
+
+        Call redirectCall = mHttpImageClient.newBuilder()
+                .callTimeout(30, TimeUnit.SECONDS)
+                .build()
+                .newCall(new EhRequestBuilder(targetImageUrl, pageUrl).build());
+        if (control != null) {
+            control.bind(redirectCall);
+        }
+        try {
+            Response redirectResponse = redirectCall.execute();
+            try {
+                targetImageUrl = redirectResponse.header("location");
+            } finally {
+                IOUtils.closeQuietly(redirectResponse);
+            }
+        } catch (IOException | NoSuchElementException e) {
+            if (isOriginSaveCancelled(control)) {
+                return OriginSaveResult.cancelled();
+            }
+            Analytics.recordException(new IOException("原图链接获取失败", e));
+            return OriginSaveResult.failure(GetText.getString(R.string.error_cant_save_image));
+        } finally {
+            if (control != null) {
+                control.unbind(redirectCall);
+            }
+        }
+        if (isOriginSaveCancelled(control)) {
+            return OriginSaveResult.cancelled();
+        }
+        if (targetImageUrl == null) {
+            return OriginSaveResult.failure(GetText.getString(R.string.error_cant_save_image));
+        }
+
+        InputStream is = null;
+        OutputStream os = null;
+        UniFile dst = null;
+        Response response = null;
+        Call call = newImageDownloadClient()
+                .newCall(new EhRequestBuilder(targetImageUrl, pageUrl).build());
+        if (control != null) {
+            control.bind(call);
+        }
+        try {
+            response = call.execute();
+            ResponseBody responseBody = response.body();
+            String responseUrl = null;
+            if (response.networkResponse() != null) {
+                responseUrl = response.networkResponse().request().url().toString();
+            } else if (response.cacheResponse() != null) {
+                responseUrl = response.cacheResponse().request().url().toString();
+            }
+            if (!targetImageUrl.equals(responseUrl)) {
+                return OriginSaveResult.failure(GetText.getString(R.string.error_cant_save_image));
+            }
+            if (response.code() >= 400 || responseBody == null) {
+                return OriginSaveResult.failure(GetText.getString(R.string.error_cant_save_image));
+            }
+
+            String extension = extensionFromImageType(responseBody.contentType());
+            dst = dir.subFile(filename + extension);
+            if (dst == null) {
+                return OriginSaveResult.failure(GetText.getString(R.string.error_write_failed));
+            }
+
+            long contentLength = responseBody.contentLength();
+            is = responseBody.byteStream();
+            os = dst.openOutputStream();
+            byte[] data = new byte[1024 * 4];
+            long receivedSize = 0;
+            int bytesRead;
+            int lastPercent = -1;
+            boolean lengthKnown = contentLength > 0;
+            if (progressListener != null) {
+                progressListener.onProgress(0, lengthKnown);
+            }
+            while ((bytesRead = is.read(data)) != -1) {
+                if (isOriginSaveCancelled(control)) {
+                    dst.delete();
+                    dst = null;
+                    return OriginSaveResult.cancelled();
+                }
+                os.write(data, 0, bytesRead);
+                receivedSize += bytesRead;
+                if (lengthKnown && progressListener != null) {
+                    int percent = (int) (receivedSize * 100 / contentLength);
+                    if (percent != lastPercent) {
+                        lastPercent = percent;
+                        progressListener.onProgress(percent, true);
+                    }
+                }
+            }
+            if (isOriginSaveCancelled(control)) {
+                dst.delete();
+                dst = null;
+                return OriginSaveResult.cancelled();
+            }
+            os.flush();
+            if (contentLength >= 0 && receivedSize < contentLength) {
+                dst.delete();
+                dst = null;
+                return OriginSaveResult.failure(GetText.getString(R.string.error_socket));
+            }
+            return OriginSaveResult.success(dst);
+        } catch (IOException e) {
+            if (dst != null) {
+                dst.delete();
+            }
+            if (isOriginSaveCancelled(control)) {
+                return OriginSaveResult.cancelled();
+            }
+            return OriginSaveResult.failure(GetText.getString(R.string.error_socket));
+        } finally {
+            if (control != null) {
+                control.unbind(call);
+            }
+            IOUtils.closeQuietly(is);
+            IOUtils.closeQuietly(os);
+            IOUtils.closeQuietly(response);
+        }
+    }
+
+    /**
+     * 本次原图保存是否已被取消。没有控制对象时视为未取消。
+     */
+    private static boolean isOriginSaveCancelled(@Nullable OriginSaveControl control) {
+        return control != null && (control.isCancelled() || Thread.currentThread().isInterrupted());
+    }
+
+    /**
+     * 从图片响应类型得到阅读器支持的扩展名，带前导点。认不出来时用 jpg。
+     */
+    @NonNull
+    private static String extensionFromImageType(@Nullable MediaType mediaType) {
+        String extension = null;
+        if (mediaType != null) {
+            extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mediaType.toString());
+            if (extension != null && !extension.startsWith(".")) {
+                extension = "." + extension;
+            }
+        }
+        if (!Utilities.contain(GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS, extension)) {
+            extension = GalleryProvider2.SUPPORT_IMAGE_EXTENSIONS[0];
+        }
+        return extension;
     }
 
     @Nullable
@@ -1426,7 +1784,7 @@ public final class SpiderQueen implements Runnable {
 
                 Request request = new EhRequestBuilder(EhUrl.getGalleryDetailUrl(
                         mGalleryInfo.gid, mGalleryInfo.token, 0, false), EhUrl.getReferer()).build();
-                Response response = newIdleTimeoutClient(mHttpClient).client.newCall(request).execute();
+                Response response = mHttpClient.newCall(request).execute();
                 String body = response.body().string();
 
                 spiderInfo.pages = GalleryDetailParser.parsePages(body);
@@ -1464,7 +1822,7 @@ public final class SpiderQueen implements Runnable {
                 Log.d(TAG, "Fetch pToken from multi page viewer, url " + url);
             }
             Request request = new EhRequestBuilder(url, referer).build();
-            Response response = newIdleTimeoutClient(mHttpClient).client.newCall(request).execute();
+            Response response = mHttpClient.newCall(request).execute();
             String body = response.body().string();
             List<String> pTokenList = GalleryMultiPageViewerParser.parsePToken(body);
             if (pTokenList.isEmpty()) {
@@ -1473,13 +1831,7 @@ public final class SpiderQueen implements Runnable {
             String pToken;
             synchronized (mPTokenLock) {
                 for (int i = 0, n = pTokenList.size(); i < n; i++) {
-                    if (spiderInfo.pTokenMap.get(i) != null) {
-                        continue;
-                    }
-                    String token = pTokenList.get(i);
-                    if (token != null && P_TOKEN_PATTERN.matcher(token).matches()) {
-                        spiderInfo.pTokenMap.put(i, token);
-                    }
+                    spiderInfo.pTokenMap.put(i, pTokenList.get(i));
                 }
                 pToken = spiderInfo.pTokenMap.get(index);
             }
@@ -1531,7 +1883,7 @@ public final class SpiderQueen implements Runnable {
                         ", previewPerPage " + spiderInfo.previewPerPage + ", url " + url);
             }
             Request request = new EhRequestBuilder(url, referer).build();
-            Response response = newIdleTimeoutClient(mHttpClient).client.newCall(request).execute();
+            Response response = mHttpClient.newCall(request).execute();
             String body = response.body().string();
             readPreviews(body, previewIndex, spiderInfo);
             // Re-cap pages after readPreviews overwrites it (partial download fix)
@@ -1795,42 +2147,57 @@ public final class SpiderQueen implements Runnable {
     }
 
     private void updatePageState(int index, @State int state, String error) {
-        int oldState;
+        String notifyError;
         synchronized (mPageStateLock) {
             if (mPageStateArray == null || index < 0 || index >= mPageStateArray.length) {
                 return;
             }
-            oldState = mPageStateArray[index];
-            mPageStateArray[index] = state;
+            notifyError = applyPageStateLocked(index, state, error);
+        }
+        notifyPageStateChanged(index, state, notifyError);
+    }
 
-            if (!isStateDone(oldState) && isStateDone(state)) {
-                mDownloadedPages.incrementAndGet();
-            } else if (isStateDone(oldState) && !isStateDone(state)) {
-                mDownloadedPages.decrementAndGet();
-            }
-            if (oldState != STATE_FINISHED && state == STATE_FINISHED) {
-                mFinishedPages.incrementAndGet();
-            } else if (oldState == STATE_FINISHED && state != STATE_FINISHED) {
-                mFinishedPages.decrementAndGet();
-            }
+    /**
+     * 在已持有 {@link #mPageStateLock} 的前提下写入页面状态，并同步完成计数与进度清理。
+     *
+     * @return 需要随失败通知一起上报的错误文案
+     */
+    private String applyPageStateLocked(int index, @State int state, String error) {
+        int oldState = mPageStateArray[index];
+        mPageStateArray[index] = state;
 
-            // Clear
-            if (state == STATE_DOWNLOADING || state == STATE_NONE) {
-                mPageErrorMap.remove(index);
-            } else if (state == STATE_FINISHED || state == STATE_FAILED) {
-                mPagePercentMap.remove(index);
-            }
-
-            // Get default error
-            if (state == STATE_FAILED) {
-                if (error == null) {
-                    error = GetText.getString(R.string.error_unknown);
-                }
-                mPageErrorMap.put(index, error);
-            }
+        if (!isStateDone(oldState) && isStateDone(state)) {
+            mDownloadedPages.incrementAndGet();
+        } else if (isStateDone(oldState) && !isStateDone(state)) {
+            mDownloadedPages.decrementAndGet();
+        }
+        if (oldState != STATE_FINISHED && state == STATE_FINISHED) {
+            mFinishedPages.incrementAndGet();
+        } else if (oldState == STATE_FINISHED && state != STATE_FINISHED) {
+            mFinishedPages.decrementAndGet();
         }
 
-        // Notify listeners
+        // Clear
+        if (state == STATE_DOWNLOADING || state == STATE_NONE) {
+            mPageErrorMap.remove(index);
+        } else if (state == STATE_FINISHED || state == STATE_FAILED) {
+            mPagePercentMap.remove(index);
+        }
+
+        // Get default error
+        if (state == STATE_FAILED) {
+            if (error == null) {
+                error = GetText.getString(R.string.error_unknown);
+            }
+            mPageErrorMap.put(index, error);
+        }
+        return error;
+    }
+
+    /**
+     * 在状态锁外通知页面状态变化，避免 listener 回调时再次进入状态锁。
+     */
+    private void notifyPageStateChanged(int index, @State int state, String error) {
         if (state == STATE_FAILED) {
             notifyPageFailure(index, error);
         } else if (state == STATE_FINISHED) {
@@ -1901,6 +2268,9 @@ public final class SpiderQueen implements Runnable {
     }
 
     private class SpiderWorker implements Runnable {
+        private Timer downloadSpeedZeroTimeCount;
+
+        private boolean cancelDownload = false;
 
         private final long mGid;
 
@@ -1908,30 +2278,16 @@ public final class SpiderQueen implements Runnable {
             mGid = mGalleryInfo.gid;
         }
 
-        /**
-         * 一页图片的取址状态。换源和重下原地址都改这里，避免再打开一次图片页。
-         */
-        private static final class PageFetch {
-            private String pageUrl;
-            private String skipHathKey;
-            private boolean forceHtml;
-            private boolean retrySameUrl;
-            private int sameUrlRetries;
-            private boolean sourceReloaded;
-        }
-
-        /**
-         * 拼图片页地址。只有换源时才附加 nl，刷新 showkey 不带这个参数。
-         */
         private String getPageUrl(long gid, int index, String pToken,
-                                  String oldPageUrl, boolean reloadSource, String skipHathKey) {
+                                  String oldPageUrl, String skipHathKey) {
             String pageUrl;
             if (oldPageUrl != null) {
                 pageUrl = oldPageUrl;
             } else {
                 pageUrl = EhUrl.getPageUrl(gid, index, pToken);
             }
-            if (reloadSource && skipHathKey != null) {
+            // Add skipHathKey
+            if (skipHathKey != null) {
                 if (pageUrl.contains("?")) {
                     pageUrl += "&nl=" + skipHathKey;
                 } else {
@@ -1941,100 +2297,27 @@ public final class SpiderQueen implements Runnable {
             return pageUrl;
         }
 
-        /**
-         * 图片字节下载失败后的下一步。普通失败先重下同一地址；空闲超时不重试同一地址。
-         * 已经换过源后再失败则结束本页，避免反复打开图片页。
-         *
-         * @return true 表示继续下一轮，false 表示本页失败
-         */
-        private boolean advanceImageByteRetry(PageFetch fetch, boolean idleTimeout) {
-            switch (SpiderQueen.nextAfterImageByteFailure(fetch.sameUrlRetries, fetch.sourceReloaded,
-                    fetch.skipHathKey, idleTimeout)) {
-                case RETRY_SAME:
-                    fetch.sameUrlRetries++;
-                    fetch.retrySameUrl = true;
-                    return true;
-                case RELOAD_SOURCE:
-                    fetch.sourceReloaded = true;
-                    fetch.sameUrlRetries = 0;
-                    fetch.forceHtml = true;
-                    fetch.pageUrl = null;
-                    fetch.retrySameUrl = false;
-                    return true;
-                case FAIL:
-                default:
-                    return false;
-            }
-        }
-
-        /**
-         * 判断图片响应是否被劫持。跳转链的第一个地址必须是请求的图片地址，
-         * 最终主机也必须是已知图床或 IP。普通重定向不算劫持。
-         */
-        private boolean isImageResponseHijacked(String targetImageUrl, Response response) {
-            Response first = response;
-            while (first.priorResponse() != null) {
-                first = first.priorResponse();
-            }
-            HttpUrl expected = HttpUrl.parse(targetImageUrl);
-            HttpUrl original = first.request().url();
-            if (expected == null || !original.equals(expected)) {
-                return true;
-            }
-            return !isAllowedImageHost(response.request().url().host());
-        }
-
-        /**
-         * 已知图片主机：H@H、E 站图床及其子域，以及直接用 IP 出图的源站。
-         */
-        private boolean isAllowedImageHost(String host) {
-            if (TextUtils.isEmpty(host)) {
-                return false;
-            }
-            String normalized = host.toLowerCase(Locale.US);
-            if (normalized.indexOf(':') >= 0) {
-                return true;
-            }
-            if (normalized.matches("\\d{1,3}(?:\\.\\d{1,3}){3}")) {
-                return true;
-            }
-            return normalized.equals("hath.network") || normalized.endsWith(".hath.network")
-                    || normalized.equals("ehgt.org") || normalized.endsWith(".ehgt.org")
-                    || normalized.equals("e-hentai.org") || normalized.endsWith(".e-hentai.org")
-                    || normalized.equals("exhentai.org") || normalized.endsWith(".exhentai.org");
-        }
-
-        /**
-         * 在发图片页或 showpage 之前占住下一个时间片。等待被提前唤醒时继续等到预定时间。
-         */
         private void waitBeforePageRequest() {
             if (mDownloadDelay <= 0) {
                 return;
             }
             synchronized (mPageRequestPaceLock) {
                 long now = System.currentTimeMillis();
-                long scheduled = Math.max(now, mLastPageRequestTime + mDownloadDelay);
-                mLastPageRequestTime = scheduled;
-                while (true) {
-                    now = System.currentTimeMillis();
-                    long wait = scheduled - now;
-                    if (wait <= 0) {
-                        break;
-                    }
+                long wait = mDownloadDelay - (now - mLastPageRequestTime);
+                if (wait > 0) {
                     try {
                         mPageRequestPaceLock.wait(wait);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
-                        break;
                     }
                 }
+                mLastPageRequestTime = System.currentTimeMillis();
             }
         }
 
         private GalleryPageParser.Result fetchPageResultFromHtml(int index, String pageUrl) throws Throwable {
             waitBeforePageRequest();
-            GalleryPageParser.Result result = EhEngine.getGalleryPage(null,
-                    newIdleTimeoutClient(mHttpClient).client, pageUrl, mGalleryInfo.gid, mGalleryInfo.token);
+            GalleryPageParser.Result result = EhEngine.getGalleryPage(null, mHttpClient, pageUrl, mGalleryInfo.gid, mGalleryInfo.token);
             if (StringUtils.endsWith(result.imageUrl, URL_509_SUFFIX_ARRAY)) {
                 // Get 509
                 // Notify listeners
@@ -2047,8 +2330,7 @@ public final class SpiderQueen implements Runnable {
 
         private GalleryPageApiParser.Result fetchPageResultFromApi(long gid, int index, String pToken, String showKey, String previousPToken) throws Throwable {
             waitBeforePageRequest();
-            GalleryPageApiParser.Result result = EhEngine.getGalleryPageApi(null,
-                    newIdleTimeoutClient(mHttpClient).client, gid, index, pToken, showKey, previousPToken);
+            GalleryPageApiParser.Result result = EhEngine.getGalleryPageApi(null, mHttpClient, gid, index, pToken, showKey, previousPToken);
             if (StringUtils.endsWith(result.imageUrl, URL_509_SUFFIX_ARRAY)) {
                 // Get 509
                 // Notify listeners
@@ -2061,57 +2343,55 @@ public final class SpiderQueen implements Runnable {
 
         // false for stop
         private boolean downloadImage(long gid, int index, String pToken, String previousPToken, boolean force) {
+            String skipHathKey = null;
             List<String> skipHathKeys = new ArrayList<>(5);
             String originImageUrl = null;
+            String pageUrl = null;
             String error = null;
+            boolean forceHtml = false;
             boolean interrupt = false;
             boolean leakSkipHathKey = false;
-            String targetImageUrl = null;
-            String referer = EhUrl.getPageUrl(gid, index, pToken);
-            PageFetch fetch = new PageFetch();
 
             for (int i = 0; i < 5; i++) {
                 String imageUrl = null;
-                String localShowKey = null;
+                String localShowKey;
 
-                if (!fetch.retrySameUrl) {
                 // Check show key
                 synchronized (showKeyLock) {
                     localShowKey = showKey.get();
-                    if (localShowKey == null || fetch.forceHtml) {
+                    if (localShowKey == null || forceHtml) {
                         if (leakSkipHathKey) {
                             break;
                         }
 
-                        // Try to get show key. 换源才带 nl，刷新 showkey 不带。
-                        fetch.pageUrl = getPageUrl(gid, index, pToken, fetch.pageUrl, fetch.sourceReloaded, fetch.skipHathKey);
+                        // Try to get show key
+                        pageUrl = getPageUrl(gid, index, pToken, pageUrl, skipHathKey);
                         try {
-                            GalleryPageParser.Result result = fetchPageResultFromHtml(index, fetch.pageUrl);
+                            GalleryPageParser.Result result = fetchPageResultFromHtml(index, pageUrl);
                             imageUrl = result.imageUrl;
-                            fetch.skipHathKey = result.skipHathKey;
+                            skipHathKey = result.skipHathKey;
                             originImageUrl = result.originImageUrl;
                             localShowKey = result.showKey;
 
-                            if (!TextUtils.isEmpty(fetch.skipHathKey)) {
-                                if (skipHathKeys.contains(fetch.skipHathKey)) {
+                            if (!TextUtils.isEmpty(skipHathKey)) {
+                                if (skipHathKeys.contains(skipHathKey)) {
                                     // Duplicate skip hath key
                                     leakSkipHathKey = true;
                                 } else {
-                                    skipHathKeys.add(fetch.skipHathKey);
+                                    skipHathKeys.add(skipHathKey);
                                 }
                             } else {
                                 leakSkipHathKey = true;
                             }
 
                             showKey.lazySet(result.showKey);
-                            fetch.forceHtml = false;
                         } catch (Image509Exception e) {
                             error = GetText.getString(R.string.error_509);
                             break;
                         } catch (Throwable e) {
                             ExceptionUtils.throwIfFatal(e);
                             error = ExceptionUtils.getReadableString(e);
-                            fetch.forceHtml = true;
+                            forceHtml = true;
                             if (i < 4 && !Thread.currentThread().isInterrupted()) {
                                 try {
                                     Thread.sleep(1000);
@@ -2145,7 +2425,7 @@ public final class SpiderQueen implements Runnable {
                         } else {
                             imageUrl = result.otherImageUrl;
                         }
-                        fetch.skipHathKey = result.skipHathKey;
+                        skipHathKey = result.skipHathKey;
                         originImageUrl = result.originImageUrl;
                     } catch (Image509Exception e) {
                         error = GetText.getString(R.string.error_509);
@@ -2154,11 +2434,11 @@ public final class SpiderQueen implements Runnable {
                         ExceptionUtils.throwIfFatal(e);
                         if ("Key mismatch".equals(e.getMessage())) {
                             showKey.compareAndSet(localShowKey, null);
-                            fetch.forceHtml = true;
+                            forceHtml = true;
                             continue;
                         } else {
                             error = ExceptionUtils.getReadableString(e);
-                            fetch.forceHtml = true;
+                            forceHtml = true;
                             if (i < 4 && !Thread.currentThread().isInterrupted()) {
                                 try {
                                     Thread.sleep(500);
@@ -2172,8 +2452,10 @@ public final class SpiderQueen implements Runnable {
                         }
                     } catch (Throwable e) {
                         ExceptionUtils.throwIfFatal(e);
-                        error = ExceptionUtils.getReadableString(e);
-                        break;
+                        // Any showpage failure: clear showkey and refetch page HTML next loop
+                        showKey.compareAndSet(localShowKey, null);
+                        forceHtml = true;
+                        continue;
                     }
 
                     // Check interrupted
@@ -2184,6 +2466,9 @@ public final class SpiderQueen implements Runnable {
                     }
                 }
 
+                String targetImageUrl;
+                String referer;
+                referer = EhUrl.getPageUrl(gid, index, pToken);
                 if (Settings.getDownloadOriginImage() && !TextUtils.isEmpty(originImageUrl)) {
                     targetImageUrl = originImageUrl;
 //                    String refNew;
@@ -2193,45 +2478,28 @@ public final class SpiderQueen implements Runnable {
 //                        refNew = referer + "?nl=" + skipHathKey;
 //                    }
                     if (targetImageUrl.contains("?")) {
-                        targetImageUrl = targetImageUrl + "&nl=" + fetch.skipHathKey;
+                        targetImageUrl = targetImageUrl + "&nl=" + skipHathKey;
                     } else {
-                        targetImageUrl = targetImageUrl + "?nl=" + fetch.skipHathKey;
+                        targetImageUrl = targetImageUrl + "?nl=" + skipHathKey;
                     }
 
-                    IdleTimeoutClient idleClient = newIdleTimeoutClient(mHttpImageClient);
-                    Call call = idleClient.client
+                    Call call = mHttpImageClient.newBuilder()
+                            .callTimeout(30, TimeUnit.SECONDS).build()
                             .newCall(new EhRequestBuilder(targetImageUrl, referer).build());
-                    Response response = null;
+                    Response response;
                     try {
                         response = call.execute();
                         targetImageUrl = response.header("location");
                     } catch (IOException | NoSuchElementException e) {
-                        if (idleClient.timedOut.get() || isIdleTimeoutFailure(e)) {
-                            error = GetText.getString(R.string.error_socket);
-                            if (!advanceImageByteRetry(fetch, true)) {
-                                break;
-                            }
-                            continue;
-                        }
                         error = "GP不足/Insufficient GP";
                         IOException ioException = new IOException("原图链接获取失败", e);
                         Analytics.recordException(ioException);
                         break;
-                    } finally {
-                        if (response != null) {
-                            response.close();
-                        }
                     }
                 } else {
                     targetImageUrl = imageUrl;
                 }
 
-                if (targetImageUrl == null) {
-                    error = "GP不足/Insufficient GP";
-                    break;
-                }
-                } // 重下同一图片地址时不再请求图片页
-                fetch.retrySameUrl = false;
                 if (targetImageUrl == null) {
                     error = "GP不足/Insufficient GP";
                     break;
@@ -2242,41 +2510,42 @@ public final class SpiderQueen implements Runnable {
 
                 // Download image
                 InputStream is = null;
-                IdleTimeoutClient idleClient = newIdleTimeoutClient(mHttpClient);
                 try {
 
                     if (DEBUG_LOG) {
                         Log.d(TAG, "Start download image " + index);
                     }
 
-                    Call call = idleClient.client
+                    Call call = newImageDownloadClient()
                             .newCall(new EhRequestBuilder(targetImageUrl, referer).build());
                     Response response = call.execute();
                     ResponseBody responseBody = response.body();
 
-                    // 重定向到已知图床不算劫持，命中后直接失败，不再打开图片页
-                    if (isImageResponseHijacked(targetImageUrl, response)) {
+                    String responseUrl = null;
+                    if (response.networkResponse() != null) {
+                        responseUrl = response.networkResponse().request().url().toString();
+                    } else if (response.cacheResponse() != null) {
+                        responseUrl = response.cacheResponse().request().url().toString();
+                    }
+                    // 反劫持校验
+                    if (!targetImageUrl.equals(responseUrl)) {
                         error = "链接疑似被劫持\nThe link is suspected to be hijacked";
                         response.close();
-                        break;
+                        forceHtml = true;
+                        continue;
                     }
 
                     if (response.code() >= 400) {
                         // Maybe 404
                         response.close();
                         error = "Bad code: " + response.code();
-                        if (!advanceImageByteRetry(fetch, false)) {
-                            break;
-                        }
+                        forceHtml = true;
                         continue;
                     }
 
                     if (responseBody == null) {
                         error = "Empty response body";
-                        response.close();
-                        if (!advanceImageByteRetry(fetch, false)) {
-                            break;
-                        }
+                        forceHtml = true;
                         continue;
                     }
 
@@ -2325,6 +2594,26 @@ public final class SpiderQueen implements Runnable {
                             if (contentLength > 0) {
                                 mPagePercentMap.put(index, (float) receivedSize / contentLength);
                             }
+                            if (receivedSize == receiveBytesBefore) {
+                                if (downloadSpeedZeroTimeCount == null) {
+                                    try {
+                                        downloadSpeedZeroTimeCount = new Timer();
+                                        cancelDownload = false;
+                                        downloadSpeedZeroTimeCount.schedule(new TimeCount(), 3000);
+                                    } catch (Throwable e) {
+                                        Analytics.recordException(e);
+                                    }
+                                }
+                                if (cancelDownload) {
+                                    cancelTimeCount();
+                                    response.close();
+                                    break;
+                                }
+                            } else {
+                                cancelTimeCount();
+                                receiveBytesBefore = receivedSize;
+                            }
+                            // Notify listener
                             notifyPageDownload(index, contentLength, receivedSize, bytesRead);
                         }
                         os.flush();
@@ -2334,9 +2623,7 @@ public final class SpiderQueen implements Runnable {
                             if (receivedSize < contentLength) {
                                 Log.e(TAG, "Can't download all of image data");
                                 error = "Incomplete";
-                                if (!advanceImageByteRetry(fetch, false)) {
-                                    break;
-                                }
+                                forceHtml = true;
                                 continue;
                             } else if (receivedSize > contentLength) {
                                 Log.w(TAG, "Received data is more than contentLength");
@@ -2376,9 +2663,7 @@ public final class SpiderQueen implements Runnable {
                         }
                         if (isPlainTxt) {
                             error = GetText.getString(R.string.error_reading_failed);
-                            if (!advanceImageByteRetry(fetch, false)) {
-                                break;
-                            }
+                            forceHtml = true;
                             continue;
                         }
                     } finally {
@@ -2406,10 +2691,10 @@ public final class SpiderQueen implements Runnable {
                     e.printStackTrace();
                     String smbErr = mSpiderDen.getLastSmbError();
                     error = smbErr != null ? smbErr : GetText.getString(R.string.error_socket);
-                    boolean idleTimeout = idleClient.timedOut.get() || isIdleTimeoutFailure(e);
-                    if (smbErr != null || !advanceImageByteRetry(fetch, idleTimeout)) {
+                    if (smbErr != null) {
                         break;
                     }
+                    forceHtml = true;
                 } finally {
                     IOUtils.closeQuietly(is);
 
@@ -2594,6 +2879,14 @@ public final class SpiderQueen implements Runnable {
             return downloadImage(mGid, index, pToken, previousPToken, force);
         }
 
+        private void cancelTimeCount() {
+            if (downloadSpeedZeroTimeCount != null) {
+                downloadSpeedZeroTimeCount.cancel();
+                downloadSpeedZeroTimeCount = null;
+            }
+            cancelDownload = false;
+        }
+
         @Override
         @SuppressWarnings("StatementWithEmptyBody")
         public void run() {
@@ -2646,9 +2939,22 @@ public final class SpiderQueen implements Runnable {
                 }
                 notifyFinish();
             }
+            cancelTimeCount();
             if (DEBUG_LOG) {
                 Log.i(TAG, Thread.currentThread().getName() + ": end");
             }
+        }
+
+        private class TimeCount extends TimerTask {
+            public TimeCount() {
+
+            }
+
+            @Override
+            public void run() {
+                cancelDownload = true;
+            }
+
         }
     }
 
@@ -2785,74 +3091,18 @@ public final class SpiderQueen implements Runnable {
     }
 
     /**
-     * 图片字节失败后的下一步。普通失败先重试同一地址；空闲超时不重试同一地址。
-     * 还没换过源且有换源键时换源一次，否则结束本页。
+     * 为这一张图创建客户端。设置大于 0 时作为读超时，连续这段时间没有新字节就中断；
+     * 0 沿用 {@code mHttpClient} 默认的 10 秒，避免 OkHttp 把 {@code readTimeout(0)} 当成不限时。
      */
-    static ImageByteNext nextAfterImageByteFailure(int sameUrlRetries, boolean sourceReloaded,
-                                                   @Nullable String skipHathKey, boolean idleTimeout) {
-        if (sourceReloaded) {
-            return ImageByteNext.FAIL;
+    private OkHttpClient newImageDownloadClient() {
+        int readTimeoutSeconds = Settings.getDownloadTimeout();
+        if (readTimeoutSeconds <= 0) {
+            return mHttpClient;
         }
-        if (!idleTimeout && sameUrlRetries < SAME_URL_RETRY_LIMIT) {
-            return ImageByteNext.RETRY_SAME;
-        }
-        if (skipHathKey != null && skipHathKey.length() > 0) {
-            return ImageByteNext.RELOAD_SOURCE;
-        }
-        return ImageByteNext.FAIL;
-    }
-
-    /**
-     * 沿异常链查找读超时。socket 超时和空闲取消都表示连续没有新数据。
-     */
-    private static boolean isIdleTimeoutFailure(@Nullable Throwable error) {
-        Throwable current = error;
-        while (current != null) {
-            if (current instanceof SocketTimeoutException) {
-                return true;
-            }
-            current = current.getCause();
-        }
-        return false;
-    }
-
-    /**
-     * 为这一次请求派生客户端。连续有效超时秒数没有新字节就取消调用。
-     * 连接、读、写使用同一秒数，直连卡在建连或首包时也会中断。
-     */
-    private IdleTimeoutClient newIdleTimeoutClient(@NonNull OkHttpClient base) {
-        int timeoutSeconds = Settings.getEffectiveDownloadTimeout();
-        IdleTimeoutInterceptor interceptor = new IdleTimeoutInterceptor(timeoutSeconds);
-        OkHttpClient client = base.newBuilder()
-                .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
-                .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
-                .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
-                .addInterceptor(interceptor)
-                .addNetworkInterceptor(chain -> applyHttp1ReadTimeout(chain, timeoutSeconds))
+        return mHttpClient.newBuilder()
+                .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
+                .addNetworkInterceptor(chain -> applyHttp1ReadTimeout(chain, readTimeoutSeconds))
                 .build();
-        return new IdleTimeoutClient(client, interceptor.timedOut);
-    }
-
-    /**
-     * 一次带空闲超时的客户端。连续有效秒数没有新字节并取消请求后，timedOut 为 true。
-     */
-    private static final class IdleTimeoutClient {
-        final OkHttpClient client;
-        final AtomicBoolean timedOut;
-
-        IdleTimeoutClient(OkHttpClient client, AtomicBoolean timedOut) {
-            this.client = client;
-            this.timedOut = timedOut;
-        }
-    }
-
-    /**
-     * 普通失败先重试同一地址，空闲超时则换源或结束本页。
-     */
-    enum ImageByteNext {
-        RETRY_SAME,
-        RELOAD_SOURCE,
-        FAIL
     }
 
     /**
@@ -2936,157 +3186,6 @@ public final class SpiderQueen implements Runnable {
                                 return;
                             }
                             restoreReadTimeout(socket, previousTimeoutMillis);
-                            super.close();
-                        }
-                    });
-                }
-                return bufferedSource;
-            }
-        }
-
-        @Override
-        public void close() {
-            try {
-                source().close();
-            } catch (IOException ignored) {
-            }
-        }
-    }
-
-    /**
-     * 在请求发出前开始计时，响应体每读到新字节就重新计时。到点取消这一次调用。
-     * 每次 {@code intercept} 使用自己的计时，OkHttp 重试不会把上一次的计时留在下一次上。
-     */
-    private static final class IdleTimeoutInterceptor implements Interceptor {
-        private final long timeoutMillis;
-        final AtomicBoolean timedOut = new AtomicBoolean(false);
-
-        IdleTimeoutInterceptor(int timeoutSeconds) {
-            this.timeoutMillis = TimeUnit.SECONDS.toMillis(timeoutSeconds);
-        }
-
-        @Override
-        public Response intercept(Chain chain) throws IOException {
-            IdleWatch watch = new IdleWatch(chain.call(), timeoutMillis, timedOut);
-            watch.arm();
-            try {
-                Response response = chain.proceed(chain.request());
-                ResponseBody body = response.body();
-                if (body == null) {
-                    watch.disarm();
-                    return response;
-                }
-                watch.arm();
-                return response.newBuilder()
-                        .body(new IdleTimeoutResponseBody(body, watch))
-                        .build();
-            } catch (IOException e) {
-                watch.disarm();
-                throw e;
-            }
-        }
-    }
-
-    /**
-     * 一次尝试的空闲计时。解除之后不再预约，避免请求结束后仍取消连接。
-     */
-    private static final class IdleWatch {
-        private final Call call;
-        private final long timeoutMillis;
-        private final AtomicBoolean timedOut;
-        private ScheduledFuture<?> future;
-        private boolean disarmed;
-
-        IdleWatch(Call call, long timeoutMillis, AtomicBoolean timedOut) {
-            this.call = call;
-            this.timeoutMillis = timeoutMillis;
-            this.timedOut = timedOut;
-        }
-
-        /**
-         * 开始或重置空闲计时。已经解除或已经超时后不再预约。
-         */
-        void arm() {
-            synchronized (this) {
-                if (disarmed || timedOut.get()) {
-                    return;
-                }
-                if (future != null) {
-                    future.cancel(false);
-                }
-                future = IDLE_TIMEOUT_SCHEDULER.schedule(this::onTimeout, timeoutMillis, TimeUnit.MILLISECONDS);
-            }
-        }
-
-        /**
-         * 取消计时。请求结束、响应体关闭或本次尝试失败时调用。
-         */
-        void disarm() {
-            synchronized (this) {
-                disarmed = true;
-                if (future != null) {
-                    future.cancel(false);
-                    future = null;
-                }
-            }
-        }
-
-        private void onTimeout() {
-            synchronized (this) {
-                if (disarmed) {
-                    return;
-                }
-                disarmed = true;
-                future = null;
-                timedOut.set(true);
-            }
-            call.cancel();
-        }
-    }
-
-    /**
-     * 读到新字节时重置空闲计时，响应体关闭时解除计时。
-     */
-    private static final class IdleTimeoutResponseBody extends ResponseBody {
-        private final ResponseBody delegate;
-        private final IdleWatch watch;
-        private BufferedSource bufferedSource;
-
-        IdleTimeoutResponseBody(ResponseBody delegate, IdleWatch watch) {
-            this.delegate = delegate;
-            this.watch = watch;
-        }
-
-        @Nullable
-        @Override
-        public MediaType contentType() {
-            return delegate.contentType();
-        }
-
-        @Override
-        public long contentLength() {
-            return delegate.contentLength();
-        }
-
-        @Override
-        public BufferedSource source() {
-            synchronized (this) {
-                if (bufferedSource == null) {
-                    bufferedSource = Okio.buffer(new ForwardingSource(delegate.source()) {
-                        @Override
-                        public long read(Buffer sink, long byteCount) throws IOException {
-                            long read = super.read(sink, byteCount);
-                            if (read > 0) {
-                                watch.arm();
-                            } else if (read < 0) {
-                                watch.disarm();
-                            }
-                            return read;
-                        }
-
-                        @Override
-                        public void close() throws IOException {
-                            watch.disarm();
                             super.close();
                         }
                     });
