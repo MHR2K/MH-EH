@@ -2018,8 +2018,9 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                     final SpiderQueen.SelectedPagesCompletionSnapshot finalSnapshot = completionSnapshot;
                     final int finalOriginalTotal = originalTotalForCacheCleanup;
                     final boolean finalClearMappings = clearStaleMappingsOnFullFinish;
-                    final boolean autoCbzEnabled = info.state == DownloadInfo.STATE_FINISH && Settings.isAutoCbzAfterDownloadEnabled();
-                    if (finalSnapshot != null || finalClearMappings || autoCbzEnabled) {
+                    final boolean downloadFinished = info.state == DownloadInfo.STATE_FINISH;
+                    final boolean autoCbzEnabled = downloadFinished && Settings.isAutoCbzAfterDownloadEnabled();
+                    if (finalSnapshot != null || finalClearMappings || downloadFinished) {
                         final DownloadInfo finalInfo = info;
                         IoThreadPoolExecutor.getInstance().execute(() -> {
                             try {
@@ -2028,6 +2029,10 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                                     SpiderDen.removeAllCacheForGid(finalInfo.gid, finalOriginalTotal);
                                 } else if (finalClearMappings) {
                                     EhApplication.getSpiderInfoRepository(mContext).clearPageMappings(finalInfo.gid);
+                                }
+
+                                if (downloadFinished) {
+                                    DownloadGalleryMetaHelper.ensureGalleryThumb(mContext, finalInfo);
                                 }
 
                                 if (autoCbzEnabled) {
