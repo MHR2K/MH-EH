@@ -315,7 +315,14 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
 
     public void load(String key, String url, DataContainer dataContainer, boolean useNetwork,
             boolean hardware, String referer) {
-        if (url == null || key == null) {
+        boolean hasHttpUrl = url != null && (url.startsWith("http://") || url.startsWith("https://"));
+        boolean effectiveUseNetwork = useNetwork && hasHttpUrl;
+        if (!hasHttpUrl && key == null && dataContainer == null) {
+            unload();
+            return;
+        }
+        if (url == null && key == null && dataContainer == null) {
+            unload();
             return;
         }
 
@@ -326,15 +333,15 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
         mKey = key;
         mUrl = url;
         mDataContainer = dataContainer;
-        mUseNetwork = useNetwork;
+        mUseNetwork = effectiveUseNetwork;
         mHardware = hardware;
 
         ConacoTask.Builder<Image> builder = new ConacoTask.Builder<Image>()
                 .setUnikery(this)
                 .setKey(key)
-                .setUrl(url)
+                .setUrl(hasHttpUrl ? url : null)
                 .setReferer(referer)
-                .setUseNetwork(useNetwork)
+                .setUseNetwork(effectiveUseNetwork)
                 .setHardware(hardware);
         if (dataContainer!=null){
             builder.setDataContainer(dataContainer);
@@ -503,12 +510,12 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
 
     @Override
     public void onClick(@NonNull View v) {
-        load(mKey, mUrl, true);
+        load(mKey, mUrl, mDataContainer, true, mHardware);
     }
 
     @Override
     public boolean onLongClick(@NonNull View v) {
-        load(mKey, mUrl, true);
+        load(mKey, mUrl, mDataContainer, true, mHardware);
         return true;
     }
 

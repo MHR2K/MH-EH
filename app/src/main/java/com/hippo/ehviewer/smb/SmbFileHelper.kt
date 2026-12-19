@@ -18,6 +18,27 @@ object SmbFileHelper {
     private const val TAG = "SmbFileHelper"
 
     /**
+     * 检查 SMB 文件是否存在（仅使用显式映射）
+     */
+    @JvmStatic
+    fun exists(
+        gid: Long,
+        filename: String
+    ): Boolean {
+        val dirTarget = SmbPathResolver.resolve(gid) ?: return false
+        return try {
+            val rel = if (dirTarget.pathInShare.isEmpty()) filename else dirTarget.pathInShare + "\\" + filename
+            val target = Client.Target(dirTarget.authority, dirTarget.share, rel)
+            Client.exists(target)
+        } catch (e: Exception) {
+            if (BuildConfig.DEBUG) {
+                Log.w(TAG, "Error checking SMB file existence: gid=$gid, file=$filename", e)
+            }
+            false
+        }
+    }
+
+    /**
      * 获取 SMB 文件的输入流管道
      * 仅使用显式 SMB 映射，自动检测由 SpiderDen 统一处理
      */

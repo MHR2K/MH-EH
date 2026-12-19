@@ -306,6 +306,7 @@ class DownloadAdapter(
                 loadArchiveThumbnail(holder.thumb, Uri.parse(info.archiveUri))
             } else {
                 // Normal thumbnail loading for regular downloads
+                holder.thumb.tag = null
                 holder.thumb.load(EhCacheKeyFactory.getThumbKey(info.gid), info.thumb,
                     ThumbDataContainer(mScene.getEHContext() ?: return, info) { spiderInfo ->
                         mCallback.onSpiderInfoFromSmb(info.gid, spiderInfo)
@@ -615,11 +616,13 @@ class DownloadAdapter(
 
     private fun loadArchiveThumbnail(thumb: LoadImageView, archiveUri: Uri) {
         val uriString = archiveUri.toString()
+        thumb.tag = uriString
 
         // Check cache first
         if (thumbnailCache.containsKey(uriString)) {
             val cachedThumbnail = thumbnailCache[uriString]
             if (cachedThumbnail != null && !cachedThumbnail.isRecycled) {
+                thumb.unload()
                 thumb.setImageBitmap(cachedThumbnail)
                 return
             } else {
@@ -628,14 +631,17 @@ class DownloadAdapter(
             }
         }
 
-        // Set default icon immediately as fallback
-        thumb.setImageResource(R.drawable.v_archive_hh_primary_x48)
+        // Set default icon immediately as fallback (also cancels any pending Conaco load)
+        thumb.load(R.drawable.v_archive_hh_primary_x48)
 
         // Load thumbnail in background thread
         thread {
             try {
                 val thumbnail = extractFirstImageFromArchive(archiveUri)
                 mScene.runOnUiThread {
+                    if (thumb.tag != uriString) {
+                        return@runOnUiThread
+                    }
                     if (thumbnail != null && !thumbnail.isRecycled) {
                         // Cache the thumbnail
                         thumbnailCache[uriString] = thumbnail
