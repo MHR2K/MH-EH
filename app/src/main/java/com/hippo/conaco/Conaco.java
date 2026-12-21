@@ -23,11 +23,9 @@ import android.util.Log;
 
 import com.hippo.beerbelly.BeerBelly;
 import com.hippo.lib.yorozuya.thread.PriorityThreadFactory;
-import com.hippo.lib.yorozuya.thread.SerialThreadExecutor;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
-import java.util.LinkedList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -51,7 +49,7 @@ public class Conaco<V> {
     private ValueCache<V> mCache;
     private OkHttpClient mOkHttpClient;
     private Register<V> mRegister;
-    private final SerialThreadExecutor mDiskExecutor;
+    private final ThreadPoolExecutor mDiskExecutor;
     private final ThreadPoolExecutor mNetworkExecutor;
     private final AtomicInteger mIdGenerator;
     private final boolean mDebug;
@@ -71,7 +69,8 @@ public class Conaco<V> {
 
         mRegister = new Register<>();
 
-        mDiskExecutor = new SerialThreadExecutor(3000L, new LinkedList<>(),
+        mDiskExecutor = new ThreadPoolExecutor(3, 3, 5L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
                 new PriorityThreadFactory("Conaco-Disk", Process.THREAD_PRIORITY_BACKGROUND));
         mNetworkExecutor = new ThreadPoolExecutor(3, 3, 5L, TimeUnit.SECONDS,
                 new LinkedBlockingQueue<>(),

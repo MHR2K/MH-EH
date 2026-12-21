@@ -601,21 +601,33 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                 return;
             }
 
-            if (dir.findFile(SpiderQueen.SPIDER_INFO_FILENAME) != null) {
-                return;
+            if (dir.findFile(SpiderQueen.SPIDER_INFO_FILENAME) == null) {
+                SpiderInfo spiderInfo = new SpiderInfo();
+                spiderInfo.gid = info.gid;
+                spiderInfo.token = info.token;
+                spiderInfo.pages = (endPage > 0) ? endPage : info.pages;
+                spiderInfo.previewPages = 0;
+                spiderInfo.previewPerPage = 1;
+                spiderInfo.pTokenMap = new SparseArray<>(0);
+                spiderInfo.startPage = 0;
+
+                // Write both to download dir and to cache for consistency.
+                spiderInfo.writeNewSpiderInfoToLocal(spiderDen, mContext);
             }
 
-            SpiderInfo spiderInfo = new SpiderInfo();
-            spiderInfo.gid = info.gid;
-            spiderInfo.token = info.token;
-            spiderInfo.pages = (endPage > 0) ? endPage : info.pages;
-            spiderInfo.previewPages = 0;
-            spiderInfo.previewPerPage = 1;
-            spiderInfo.pTokenMap = new SparseArray<>(0);
-            spiderInfo.startPage = 0;
-
-            // Write both to download dir and to cache for consistency.
-            spiderInfo.writeNewSpiderInfoToLocal(spiderDen, mContext);
+            // 下载开始即在目录内预存 .thumb，确保暂停或失败的下载项也能保留封面
+            DownloadInfo thumbCopy = new DownloadInfo(info);
+            thumbCopy.thumb = info.thumb;
+            thumbCopy.pages = info.pages;
+            if (DownloadGalleryMetaHelper.ensureGalleryThumb(mContext, thumbCopy)
+                    && !TextUtils.isEmpty(thumbCopy.thumb)
+                    && !TextUtils.equals(info.thumb, thumbCopy.thumb)) {
+                final String freshThumb = thumbCopy.thumb;
+                SimpleHandler.getInstance().post(() -> {
+                    info.thumb = freshThumb;
+                    EhDB.putDownloadInfo(info);
+                });
+            }
         } catch (Throwable t) {
             Log.w(TAG, "ensureLocalScaffold failed", t);
         }
@@ -2018,8 +2030,10 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                     final SpiderQueen.SelectedPagesCompletionSnapshot finalSnapshot = completionSnapshot;
                     final int finalOriginalTotal = originalTotalForCacheCleanup;
                     final boolean finalClearMappings = clearStaleMappingsOnFullFinish;
-                    final boolean autoCbzEnabled = info.state == DownloadInfo.STATE_FINISH && Settings.isAutoCbzAfterDownloadEnabled();
-                    if (finalSnapshot != null || finalClearMappings || autoCbzEnabled) {
+                    final boolean downloadFinished = info.state == DownloadInfo.STATE_FINISH;
+                    final boolean shouldEnsureThumb = downloadFinished || info.state == DownloadInfo.STATE_FAILED;
+                    final boolean autoCbzEnabled = downloadFinished && Settings.isAutoCbzAfterDownloadEnabled();
+                    if (finalSnapshot != null || finalClearMappings || shouldEnsureThumb) {
                         final DownloadInfo finalInfo = info;
                         IoThreadPoolExecutor.getInstance().execute(() -> {
                             try {
@@ -2028,6 +2042,14 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                                     SpiderDen.removeAllCacheForGid(finalInfo.gid, finalOriginalTotal);
                                 } else if (finalClearMappings) {
                                     EhApplication.getSpiderInfoRepository(mContext).clearPageMappings(finalInfo.gid);
+                                }
+
+                                boolean thumbEnsured = false;
+                                boolean thumbUrlUpdated = false;
+                                if (shouldEnsureThumb) {
+                                    String oldThumb = finalInfo.thumb;
+                                    thumbEnsured = DownloadGalleryMetaHelper.ensureGalleryThumb(mContext, finalInfo);
+                                    thumbUrlUpdated = !TextUtils.equals(oldThumb, finalInfo.thumb);
                                 }
 
                                 if (autoCbzEnabled) {
@@ -2047,6 +2069,21 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
                                             });
                                         }
                                     }
+                                }
+
+                                if (thumbEnsured || thumbUrlUpdated) {
+                                    final boolean persistThumbUrl = thumbUrlUpdated;
+                                    SimpleHandler.getInstance().post(() -> {
+                                        if (persistThumbUrl) {
+                                            EhDB.putDownloadInfo(finalInfo);
+                                        }
+                                        List<DownloadInfo> currentList = getInfoListForLabel(finalInfo.label);
+                                        if (currentList != null) {
+                                            for (DownloadInfoListener l : mDownloadInfoListeners) {
+                                                l.onUpdate(finalInfo, currentList, mWaitList);
+                                            }
+                                        }
+                                    });
                                 }
                             } catch (Throwable ignore) {}
                         });

@@ -16,10 +16,22 @@
 
 package com.hippo.ehviewer.client;
 
+import androidx.annotation.Nullable;
+
 public class EhCacheKeyFactory {
 
+    public static final String THUMB_KEY_PREFIX = "thumb:";
+
     public static String getThumbKey(long gid) {
-        return "preview:large:" + gid + ":" + 0; // "thumb:" + gid;
+        return THUMB_KEY_PREFIX + gid;
+    }
+
+    public static String getLegacyThumbKey(long gid) {
+        return "preview:large:" + gid + ":" + 0;
+    }
+
+    public static boolean isThumbKey(@Nullable String key) {
+        return key != null && key.startsWith(THUMB_KEY_PREFIX);
     }
 
     public static String getNormalPreviewKey(long gid, int index) {

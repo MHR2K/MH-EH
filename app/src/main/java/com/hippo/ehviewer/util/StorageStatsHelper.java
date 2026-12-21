@@ -273,6 +273,10 @@ public final class StorageStatsHelper {
         if (thumbDir.exists() && thumbDir.isDirectory()) {
             size += getRawDirectorySize(thumbDir, cancelFlag);
         }
+        File coverThumbDir = new File(context.getCacheDir(), "thumb_cover");
+        if (coverThumbDir.exists() && coverThumbDir.isDirectory()) {
+            size += getRawDirectorySize(coverThumbDir, cancelFlag);
+        }
         stats.thumbnailCacheBytes = size;
     }
 
@@ -284,10 +288,16 @@ public final class StorageStatsHelper {
         IoThreadPoolExecutor.getInstance().execute(() -> {
             try {
                 EhApplication.getConaco(appContext).getBeerBelly().clear();
+                EhApplication.getThumbConaco(appContext).getBeerBelly().clear();
                 File thumbDir = new File(appContext.getCacheDir(), "thumb");
                 if (thumbDir.exists()) {
                     FileUtils.delete(thumbDir);
                     thumbDir.mkdirs();
+                }
+                File coverThumbDir = new File(appContext.getCacheDir(), "thumb_cover");
+                if (coverThumbDir.exists()) {
+                    FileUtils.delete(coverThumbDir);
+                    coverThumbDir.mkdirs();
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "Failed to clear thumbnail cache", t);

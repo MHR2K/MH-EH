@@ -193,6 +193,12 @@ class ArchiverDownloadCompleter private constructor(appContext: Context) {
         if (!YorozuyaFileUtils.delete(tempFile)) {
             tempFile.deleteOnExit()
         }
+        val thumbInfo = DownloadInfo(galleryInfo)
+        if (DownloadGalleryMetaHelper.ensureGalleryThumb(appContext, thumbInfo) &&
+            !thumbInfo.thumb.isNullOrEmpty()
+        ) {
+            galleryInfo.thumb = thumbInfo.thumb
+        }
         mainHandler.post {
             val manager = EhApplication.getDownloadManager(appContext)
             val labelName = resolveImportLabel(taskId)

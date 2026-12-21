@@ -20,7 +20,9 @@ import android.util.Log
 import com.hippo.conaco.DataContainer
 import com.hippo.conaco.ProgressNotifier
 import com.hippo.ehviewer.EhApplication
+import com.hippo.ehviewer.client.EhCacheKeyFactory
 import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.download.DownloadGalleryMetaHelper
 import com.hippo.ehviewer.smb.SmbFileHelper
 import com.hippo.ehviewer.smb.SmbStorageTracker
 import com.hippo.ehviewer.spider.SpiderDen
@@ -29,16 +31,14 @@ import com.hippo.io.UniFileInputStreamPipe
 import com.hippo.lib.yorozuya.IOUtils
 import com.hippo.streampipe.InputStreamPipe
 import com.hippo.unifile.UniFile
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
-import java.io.OutputStream
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 缩略图数据容器
  * 支持 SMB 和本地存储
- * 优化：优先使用本地文件，避免 ANR
  */
 @Suppress("UNUSED_VARIABLE", "ConditionAlwaysTrue", "UNNECESSARY_SAFE_CALL")
 class ThumbDataContainer(
@@ -50,131 +50,142 @@ class ThumbDataContainer(
     fun interface OnSpiderInfoLoadedListener {
         fun onSpiderInfoLoaded(spiderInfo: SpiderInfo)
     }
+
     private var mFile: UniFile? = null
-    private var mSmbPipe: InputStreamPipe? = null
-    private val mSmbCheckStarted = AtomicBoolean(false)  // 使用原子布尔值线程安全标记
-    @Volatile private var mSmbChecked = false           // 标记 SMB 检查是否已完成
-    @Volatile private var mSmbFailed = false             // 标记 SMB 检查失败，避免重复尝试
-    private val mSmbCheckStartTime = System.currentTimeMillis()  // SMB 检查开始时间
+    private var mLocalDir: UniFile? = null
+    @Volatile private var mLocalDirResolved = false
+    @Volatile private var mSmbPipe: InputStreamPipe? = null
+    @Volatile private var mSavedData: ByteArray? = null
+    @Volatile private var mSmbChecked = false
+    private val mSmbCheckLock = Any()
 
     companion object {
         private const val TAG = "ThumbDataContainer"
         private const val RETRY_DELAY_MS = 100L
-        // 改进：增加 SMB 检查超时时间，提高稳定性（原 200ms -> 2000ms）
-        private const val SMB_CHECK_TIMEOUT_MS = 2000L  // SMB 检查超时时间（2秒）
-        // 改进：增加 isEnabled() 中的最大等待时间（原 50ms -> 500ms）
-        private const val SMB_WAIT_IN_ENABLED_MS = 500L // isEnabled() 中最大等待时间（500ms）
     }
 
-    private fun ensureFile(): Boolean {
-        if (mFile == null) {
-            try {
-                val dir = SpiderDen.getGalleryDownloadDir(mInfo)
-                if (dir == null) {
-                    Log.w(TAG, "Failed to get download directory for gid: ${mInfo.gid}")
-                    return false
-                }
-                if (!dir.isDirectory()) {
-                    Log.w(TAG, "Download directory is not a directory for gid: ${mInfo.gid}")
-                    return false
-                }
-                mFile = dir.createFile(".thumb")
-                if (mFile == null) {
-                    Log.w(TAG, "createFile() returned null for .thumb, gid: ${mInfo.gid}")
-                    return false
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error in ensureFile() for gid: ${mInfo.gid}", e)
-                return false
+    private fun resolveLocalDownloadDir(): UniFile? {
+        if (mLocalDirResolved) {
+            return mLocalDir
+        }
+        val dir = try {
+            SpiderDen.getGalleryDownloadDir(mInfo)
+        } catch (e: Exception) {
+            null
+        }
+        mLocalDir = dir
+        mLocalDirResolved = true
+        return dir
+    }
+
+    /**
+     * 查找已存在的有效本地 .thumb 文件，绝不主动创建空文件
+     */
+    private fun findExistingLocalFile(): UniFile? {
+        val cached = mFile
+        if (cached != null && DownloadGalleryMetaHelper.isValidThumbFile(cached)) {
+            return cached
+        }
+        return try {
+            val dir = resolveLocalDownloadDir() ?: return null
+            if (!dir.isDirectory) {
+                return null
             }
+            val thumbFile = DownloadGalleryMetaHelper.findThumbFile(dir)
+            if (DownloadGalleryMetaHelper.isValidThumbFile(thumbFile)) {
+                mFile = thumbFile
+                thumbFile
+            } else {
+                mFile = null
+                null
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in findExistingLocalFile() for gid: ${mInfo.gid}", e)
+            null
         }
-        return true
     }
 
-    override fun isEnabled(): Boolean {
-        // 策略：优先使用本地文件，避免主线程等待导致 ANR
-        // Step 1: 先检查本地文件是否存在
-        // 注意：ensureFile() 成功时会设置 mFile，所以只需检查 ensureFile() 返回值
-        if (ensureFile()) {
-            return true
+    private fun hasLocalDownloadDir(): Boolean {
+        val dir = resolveLocalDownloadDir()
+        return dir != null && dir.isDirectory
+    }
+
+    private fun checkSmbOnce() {
+        if (mSmbChecked) {
+            return
         }
+        synchronized(mSmbCheckLock) {
+            if (mSmbChecked) {
+                return
+            }
+            try {
+                if (SmbFileHelper.exists(mInfo.gid, ".thumb")) {
+                    mSmbPipe = SmbFileHelper.getSmbFileInputStream(mInfo.gid, ".thumb")
+                    Log.d(TAG, "Found .thumb on SMB for gid: ${mInfo.gid}")
+                } else {
+                    mSmbPipe = null
+                    Log.d(TAG, ".thumb not found on SMB for gid: ${mInfo.gid}")
+                }
 
-        // Step 1.5: 非 SMB 项跳过 SMB 回退，避免无意义的连接尝试
-        if (!SmbStorageTracker.isOnSmb(mInfo.gid)) {
-            Log.d(TAG, "gid ${mInfo.gid} not on SMB, skipping SMB fallback")
-            return false
-        }
-
-        // Step 2: 异步启动 SMB 检查（如果尚未启动且未失败）
-        if (mSmbCheckStarted.compareAndSet(false, true)) {
-            Thread {
-                try {
-                    // 在后台线程中尝试获取 SMB 文件
-                    val smbPipe = SmbFileHelper.getSmbFileInputStream(mInfo.gid, ".thumb")
-                    if (smbPipe != null) {
-                        mSmbPipe = smbPipe
-                        Log.d(TAG, "Successfully got SMB pipe for gid: ${mInfo.gid}")
-                    } else {
-                        Log.d(TAG, "SMB pipe is null for gid: ${mInfo.gid}")
-                    }
-
-                    // 顺便加载 .ehviewer (SpiderInfo) 获取页数
-                    // 先查 SpiderInfoRepository 缓存（内存→DB），命中则跳过 SMB
-                    if (onSpiderInfoLoaded != null) {
-                        val cached = com.hippo.ehviewer.EhApplication.getSpiderInfoRepository(mContext).getFromDbOnly(mInfo.gid)
-                        if (cached != null) {
-                            onSpiderInfoLoaded?.onSpiderInfoLoaded(cached)
-                            Log.d(TAG, "SpiderInfo cache hit for gid: ${mInfo.gid}, skip SMB")
-                        } else {
+                // 顺便加载 .ehviewer (SpiderInfo) 获取页数
+                if (onSpiderInfoLoaded != null) {
+                    val cached = EhApplication.getSpiderInfoRepository(mContext).getFromDbOnly(mInfo.gid)
+                    if (cached != null) {
+                        onSpiderInfoLoaded.onSpiderInfoLoaded(cached)
+                        Log.d(TAG, "SpiderInfo cache hit for gid: ${mInfo.gid}, skip SMB")
+                    } else if (SmbFileHelper.exists(mInfo.gid, ".ehviewer")) {
+                        val ehviewerPipe = SmbFileHelper.getSmbFileInputStream(mInfo.gid, ".ehviewer")
+                        if (ehviewerPipe != null) {
+                            ehviewerPipe.obtain()
                             try {
-                                val ehviewerPipe = SmbFileHelper.getSmbFileInputStream(mInfo.gid, ".ehviewer")
-                                if (ehviewerPipe != null) {
-                                    ehviewerPipe.obtain()
-                                    try {
-                                        val inputStream = ehviewerPipe.open()
-                                        val spiderInfo = SpiderInfo.read(inputStream)
-                                        if (spiderInfo != null && spiderInfo.gid == mInfo.gid) {
-                                            onSpiderInfoLoaded?.onSpiderInfoLoaded(spiderInfo)
-                                            Log.d(TAG, "Successfully loaded SpiderInfo from SMB for gid: ${mInfo.gid}")
-                                        }
-                                    } finally {
-                                        ehviewerPipe.close()
-                                        ehviewerPipe.release()
-                                    }
+                                val inputStream = ehviewerPipe.open()
+                                val spiderInfo = SpiderInfo.read(inputStream)
+                                if (spiderInfo != null && spiderInfo.gid == mInfo.gid) {
+                                    onSpiderInfoLoaded.onSpiderInfoLoaded(spiderInfo)
+                                    Log.d(TAG, "Successfully loaded SpiderInfo from SMB for gid: ${mInfo.gid}")
                                 }
-                            } catch (e2: Exception) {
-                                Log.w(TAG, "Failed to load .ehviewer from SMB for gid: ${mInfo.gid}", e2)
+                            } finally {
+                                ehviewerPipe.close()
+                                ehviewerPipe.release()
                             }
                         }
                     }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to get SMB file input stream for gid: ${mInfo.gid}", e)
-                    mSmbFailed = true
-                } finally {
-                    mSmbChecked = true
                 }
-            }.start()
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to check SMB files for gid: ${mInfo.gid}", e)
+            } finally {
+                mSmbChecked = true
+            }
         }
+    }
 
-        // Step 3: 如果 SMB 检查已完成且成功使用 SMB pipe
-        if (mSmbChecked && mSmbPipe != null) {
+    override fun isEnabled(): Boolean {
+        // 1. 本地已有有效 .thumb 文件，直接可用（不触发 SMB 检查）
+        if (findExistingLocalFile() != null) {
             return true
         }
 
-        // Step 4: 如果 SMB 检查超时（超过200ms），标记为失败
-        if (!mSmbChecked && (System.currentTimeMillis() - mSmbCheckStartTime) > SMB_CHECK_TIMEOUT_MS) {
-            Log.w(TAG, "SMB check timeout for gid: ${mInfo.gid}")
-            mSmbFailed = true
-            mSmbChecked = true
+        // 2. SMB 画廊若已命中本地封面临时缓存且无需同步读 SMB SpiderInfo，则跳过阻塞式 SMB 网络探测
+        if (SmbStorageTracker.isOnSmb(mInfo.gid)) {
+            val diskCache = EhApplication.getThumbConaco(mContext).beerBelly.diskCache
+            val thumbKey = EhCacheKeyFactory.getThumbKey(mInfo.gid)
+            if (diskCache != null && thumbKey != null && diskCache.contain(thumbKey)) {
+                if (onSpiderInfoLoaded != null) {
+                    val cachedSpiderInfo = EhApplication.getSpiderInfoRepository(mContext).getFromDbOnly(mInfo.gid)
+                    if (cachedSpiderInfo != null) {
+                        onSpiderInfoLoaded.onSpiderInfoLoaded(cachedSpiderInfo)
+                        return false
+                    }
+                } else {
+                    return false
+                }
+            }
+            checkSmbOnce()
+            return true
         }
 
-        // Step 5: 返回本地文件检查结果
-        // 注意：ensureFile() 成功时会设置 mFile，所以无需再次检查 mFile != null
-        val result = ensureFile()
-        if (!result) {
-            Log.d(TAG, "isEnabled() returning false for gid: ${mInfo.gid}")
-        }
-        return result
+        // 3. 本地下载目录存在时允许启用，以便网络/磁盘缓存回写 .thumb
+        return hasLocalDownloadDir()
     }
 
     override fun onUrlMoved(requestUrl: String?, responseUrl: String?) {
@@ -240,105 +251,126 @@ class ThumbDataContainer(
             }
         }
 
+        if (savedToFile) {
+            mSavedData = data
+        }
         return savedToFile
     }
 
     /**
-     * 保存数据到本地文件（带重试机制）
+     * 保存数据到本地文件（校验有效图片、删旧写新，并与 DownloadGalleryMetaHelper 共享写锁）
      */
-    @Suppress("UNNECESSARY_SAFE_CALL")
     private fun saveToLocalFile(data: ByteArray): Boolean {
-        var retryCount = 0
-        while (retryCount < 2) {
-            try {
-                if (!ensureFile()) {
-                    if (retryCount == 0) {
-                        Log.w(TAG, "ensureFile() failed, attempting retry for gid: ${mInfo.gid}")
-                        Thread.sleep(RETRY_DELAY_MS)
-                        retryCount++
-                        continue
-                    } else {
-                        Log.e(TAG, "Failed to create .thumb file after retry, gid: ${mInfo.gid}")
-                        return false
-                    }
-                }
-
-                // 尝试写入文件
-                var os: OutputStream? = null
+        if (!DownloadGalleryMetaHelper.isValidImageBytes(data)) {
+            Log.w(TAG, "Skip saving invalid .thumb bytes, gid: ${mInfo.gid}, size=${data.size}")
+            return false
+        }
+        synchronized(DownloadGalleryMetaHelper.getThumbWriteLock(mInfo.gid)) {
+            var retryCount = 0
+            while (retryCount < 2) {
                 try {
-                    os = mFile!!.openOutputStream()
-                    if (os == null) {
-                        Log.e(TAG, "openOutputStream() returned null for .thumb, gid: ${mInfo.gid}")
+                    val dir = SpiderDen.getGalleryDownloadDir(mInfo)
+                    if (dir == null || !dir.isDirectory) {
                         if (retryCount == 0) {
-                            mFile = null // 重置状态
+                            Log.w(TAG, "Download directory unavailable, attempting retry for gid: ${mInfo.gid}")
                             Thread.sleep(RETRY_DELAY_MS)
                             retryCount++
                             continue
+                        } else {
+                            Log.e(TAG, "Failed to resolve download directory after retry, gid: ${mInfo.gid}")
+                            return false
                         }
+                    }
+
+                    val existing = DownloadGalleryMetaHelper.findThumbFile(dir)
+                    if (DownloadGalleryMetaHelper.writeThumbFile(dir, existing, data, mInfo.gid)) {
+                        mFile = DownloadGalleryMetaHelper.findThumbFile(dir)
+                        DownloadGalleryMetaHelper.markThumbVerified(mInfo.gid)
+                        Log.d(TAG, "Successfully saved .thumb to local file, gid: ${mInfo.gid}")
+                        return true
+                    }
+                    if (retryCount == 0) {
+                        mFile = null
+                        Thread.sleep(RETRY_DELAY_MS)
+                        retryCount++
+                    } else {
                         return false
                     }
-                    os.write(data)
-                    os.flush()
-                    Log.d(TAG, "Successfully saved .thumb to local file, gid: ${mInfo.gid}")
-                    return true
-                } finally {
-                    IOUtils.closeQuietly(os)
-                }
-            } catch (e: IOException) {
-                Log.e(TAG, "IOException while saving .thumb (attempt ${retryCount + 1}/2), gid: ${mInfo.gid}", e)
-                if (retryCount == 0) {
-                    mFile = null // 重置状态
-                    Thread.sleep(RETRY_DELAY_MS)
-                    retryCount++
-                } else {
+                } catch (e: Exception) {
+                    Log.e(TAG, "Unexpected error while saving .thumb, gid: ${mInfo.gid}", e)
                     return false
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Unexpected error while saving .thumb, gid: ${mInfo.gid}", e)
-                return false
             }
+            return false
         }
-        return false
     }
 
     @Suppress("UNNECESSARY_SAFE_CALL")
     override fun get(): InputStreamPipe? {
-        // Step 1: 优先使用 SMB pipe（如果已准备好）
-        if (mSmbPipe != null) {
-            Log.d(TAG, "Using SMB pipe for gid: ${mInfo.gid}")
-            return mSmbPipe
+        // 1. 若本次刚保存过，直接返回内存字节流管道，避免重复网络/SMB 读取
+        mSavedData?.let { data ->
+            return ByteArrayInputStreamPipe(data)
         }
 
-        // Step 2: 如果 SMB 检查尚未完成，等待一小段时间（最多50ms）
-        if (!mSmbChecked) {
-            val elapsed = System.currentTimeMillis() - mSmbCheckStartTime
-            val remainingTime = SMB_CHECK_TIMEOUT_MS - elapsed
-            if (remainingTime > 0 && remainingTime <= SMB_WAIT_IN_ENABLED_MS) {
-                try {
-                    Thread.sleep(remainingTime)
-                } catch (e: InterruptedException) {
-                    // 忽略中断
-                }
-                // 等待后再次检查 SMB pipe
-                mSmbPipe?.let {
-                    Log.d(TAG, "SMB pipe available after wait for gid: ${mInfo.gid}")
-                    return it
-                }
+        // 2. 优先使用本地已存在的非空文件
+        findExistingLocalFile()?.let {
+            Log.d(TAG, "Using local file for gid: ${mInfo.gid}")
+            return UniFileInputStreamPipe(it)
+        }
+
+        // 3. 回退到 SMB pipe
+        if (SmbStorageTracker.isOnSmb(mInfo.gid)) {
+            checkSmbOnce()
+            mSmbPipe?.let {
+                Log.d(TAG, "Using SMB pipe for gid: ${mInfo.gid}")
+                return it
             }
         }
 
-        // Step 3: 检查本地文件（调用 ensureFile() 设置 mFile，忽略返回值）
-        ensureFile()
-        return mFile?.let {
-            Log.d(TAG, "Using local file for gid: ${mInfo.gid}")
-            UniFileInputStreamPipe(it)
-        }
+        return null
+    }
+
+    override fun shouldCacheToDisk(): Boolean {
+        // 本地下载目录已有有效 .thumb 时不再重复写入 cacheDir，把临时缓存空间留给未下载封面与 SMB
+        return findExistingLocalFile() == null
     }
 
     override fun remove() {
-        // 删除本地文件
-        if (mFile != null) {
-            mFile!!.delete()
+        mSavedData = null
+        mSmbPipe = null
+        DownloadGalleryMetaHelper.invalidateThumbVerification(mInfo.gid)
+        val file = mFile ?: try {
+            SpiderDen.getGalleryDownloadDir(mInfo)?.let { DownloadGalleryMetaHelper.findThumbFile(it) }
+        } catch (e: Exception) {
+            null
+        }
+        if (file != null) {
+            file.delete()
+            mFile = null
+        }
+    }
+
+    private class ByteArrayInputStreamPipe(private val data: ByteArray) : InputStreamPipe {
+        private var currentStream: InputStream? = null
+
+        override fun obtain() {
+            // no-op
+        }
+
+        override fun release() {
+            // no-op
+        }
+
+        override fun open(): InputStream {
+            currentStream?.let { IOUtils.closeQuietly(it) }
+            val stream = ByteArrayInputStream(data)
+            currentStream = stream
+            return stream
+        }
+
+        override fun close() {
+            currentStream?.let { IOUtils.closeQuietly(it) }
+            currentStream = null
         }
     }
 }

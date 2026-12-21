@@ -34,6 +34,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.hippo.android.resource.AttrResources
+import com.hippo.conaco.Conaco
 import com.hippo.easyrecyclerview.EasyRecyclerView
 import com.hippo.ehviewer.EhDB
 import com.hippo.ehviewer.R
@@ -42,6 +43,7 @@ import com.hippo.ehviewer.client.EhCacheKeyFactory
 import com.hippo.ehviewer.client.EhUtils
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.download.DownloadGalleryMetaHelper
 import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.download.DownloadService
 import com.hippo.ehviewer.gallery.A7ZipArchive
@@ -85,6 +87,7 @@ class DownloadAdapter(
 
         private const val TYPE_ITEM = 0
         private const val TYPE_HEADER = 1
+        const val PAYLOAD_PROGRESS_OR_STATE = "payload_progress_or_state"
     }
 
     private val mInflater: LayoutInflater
@@ -227,6 +230,41 @@ class DownloadAdapter(
         return if (pos < 0 || pos >= list.size) null else list[pos]
     }
 
+    /**
+     * 根据 gid 查找当前可见列表/分组/分页中的 Adapter 位置，不在当前页或位于折叠分组时返回 -1。
+     */
+    fun findAdapterPositionForGid(gid: Long): Int {
+        if (mGroupMode) {
+            for (i in mFlatList.indices) {
+                val item = mFlatList[i]
+                if (item is DownloadInfo && item.gid == gid) {
+                    return i
+                }
+            }
+            return -1
+        }
+        val list = mCallback.getList() ?: return -1
+        var listIndex = -1
+        for (i in list.indices) {
+            if (list[i].gid == gid) {
+                listIndex = i
+                break
+            }
+        }
+        if (listIndex < 0) {
+            return -1
+        }
+        if (list.size > mCallback.getPaginationSize() && mCallback.isCanPagination()) {
+            val pageStart = mCallback.getPageSize() * (mCallback.getIndexPage() - 1)
+            val pageEnd = pageStart + mCallback.getPageSize()
+            if (listIndex < pageStart || listIndex >= pageEnd) {
+                return -1
+            }
+            return listIndex - pageStart
+        }
+        return listIndex
+    }
+
     override fun getItemId(position: Int): Long {
         if (mGroupMode) {
             val item = mFlatList[position]
@@ -266,6 +304,19 @@ class DownloadAdapter(
         return holder
     }
 
+    override fun onBindViewHolder(
+        viewHolder: RecyclerView.ViewHolder,
+        position: Int,
+        payloads: MutableList<Any>
+    ) {
+        if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_PROGRESS_OR_STATE } && viewHolder is DownloadHolder) {
+            val info = getDownloadInfoAtAdapterPosition(position) ?: return
+            bindDownloadMetadataAndState(viewHolder, info)
+            return
+        }
+        onBindViewHolder(viewHolder, position)
+    }
+
     override fun onBindViewHolder(viewHolder: RecyclerView.ViewHolder, position: Int) {
         if (mGroupMode) {
             val item = mFlatList[position]
@@ -295,23 +346,48 @@ class DownloadAdapter(
 
     private fun bindDownloadItem(holder: DownloadHolder, info: DownloadInfo) {
         try {
+            // Handle thumbnail loading for imported archives
+            if (info.archiveUri != null && info.archiveUri.startsWith("content://")) {
+                // For imported archives, extract first image as thumbnail
+                holder.thumb.setDownloadInfo(null, false)
+                holder.thumb.setOnImageLoadedListener(null)
+                loadArchiveThumbnail(holder.thumb, Uri.parse(info.archiveUri))
+            } else {
+                // Normal thumbnail loading for regular downloads
+                holder.thumb.tag = null
+                val context = mScene.getEHContext()
+                if (context != null) {
+                    val appContext = context.applicationContext
+                    val canSecondTry = info.gid > 0 && !info.token.isNullOrEmpty() && info.archiveUri == null
+                    holder.thumb.setDownloadInfo(info, canSecondTry)
+                    holder.thumb.setOnImageLoadedListener { image, source ->
+                        if (source == Conaco.SOURCE_MEMORY && info.archiveUri == null) {
+                            DownloadGalleryMetaHelper.repairLocalThumbOnMemoryHitAsync(appContext, info, image)
+                        }
+                    }
+                    holder.thumb.load(EhCacheKeyFactory.getThumbKey(info.gid), info.thumb,
+                        ThumbDataContainer(context, info) { spiderInfo ->
+                            mCallback.onSpiderInfoFromSmb(info.gid, spiderInfo)
+                        }, true, false)
+                }
+            }
+
+            bindDownloadMetadataAndState(holder, info)
+
+            // Update transition name
+            ViewCompat.setTransitionName(holder.thumb, TransitionNameFactory.getThumbTransitionName(info.gid))
+        } catch (e: Exception) {
+            CrashlyticsUtils.record(e)
+        }
+    }
+
+    private fun bindDownloadMetadataAndState(holder: DownloadHolder, info: DownloadInfo) {
+        try {
             var title = EhUtils.getSuitableTitle(info)
             // Add special prefix for imported archives
             if (info.archiveUri != null && info.archiveUri.startsWith("content://")) {
                 title = "📦 $title"
             }
-            // Handle thumbnail loading for imported archives
-            if (info.archiveUri != null && info.archiveUri.startsWith("content://")) {
-                // For imported archives, extract first image as thumbnail
-                loadArchiveThumbnail(holder.thumb, Uri.parse(info.archiveUri))
-            } else {
-                // Normal thumbnail loading for regular downloads
-                holder.thumb.load(EhCacheKeyFactory.getThumbKey(info.gid), info.thumb,
-                    ThumbDataContainer(mScene.getEHContext() ?: return, info) { spiderInfo ->
-                        mCallback.onSpiderInfoFromSmb(info.gid, spiderInfo)
-                    }, true, false)
-            }
-
             holder.title.text = title
             holder.uploader.text = info.uploader
 
@@ -355,9 +431,6 @@ class DownloadAdapter(
             }
             category.setBackgroundColor(categoryColor)
             bindForState(holder, info)
-
-            // Update transition name
-            ViewCompat.setTransitionName(holder.thumb, TransitionNameFactory.getThumbTransitionName(info.gid))
         } catch (e: Exception) {
             CrashlyticsUtils.record(e)
         }
@@ -615,11 +688,13 @@ class DownloadAdapter(
 
     private fun loadArchiveThumbnail(thumb: LoadImageView, archiveUri: Uri) {
         val uriString = archiveUri.toString()
+        thumb.tag = uriString
 
         // Check cache first
         if (thumbnailCache.containsKey(uriString)) {
             val cachedThumbnail = thumbnailCache[uriString]
             if (cachedThumbnail != null && !cachedThumbnail.isRecycled) {
+                thumb.unload()
                 thumb.setImageBitmap(cachedThumbnail)
                 return
             } else {
@@ -628,14 +703,17 @@ class DownloadAdapter(
             }
         }
 
-        // Set default icon immediately as fallback
-        thumb.setImageResource(R.drawable.v_archive_hh_primary_x48)
+        // Set default icon immediately as fallback (also cancels any pending Conaco load)
+        thumb.load(R.drawable.v_archive_hh_primary_x48)
 
         // Load thumbnail in background thread
         thread {
             try {
                 val thumbnail = extractFirstImageFromArchive(archiveUri)
                 mScene.runOnUiThread {
+                    if (thumb.tag != uriString) {
+                        return@runOnUiThread
+                    }
                     if (thumbnail != null && !thumbnail.isRecycled) {
                         // Cache the thumbnail
                         thumbnailCache[uriString] = thumbnail

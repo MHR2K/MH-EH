@@ -2200,12 +2200,17 @@ public class DownloadsScene extends ToolbarScene
 
     @Override
     public void onUpdate(@NonNull DownloadInfo info, @NonNull List<DownloadInfo> list, LinkedList<DownloadInfo> mWaitList) {
-        if (mList != list && !mList.contains(info)) {
+        if (mAdapter == null || mOriginalAdapter == null) {
             return;
         }
-        int index = mList.indexOf(info);
-        if (index >= 0 && mAdapter != null) {
-            mAdapter.notifyItemChanged(listIndexInPage(index));
+        int adapterPos = mOriginalAdapter.findAdapterPositionForGid(info.gid);
+        if (adapterPos < 0) {
+            return;
+        }
+        if (info.state == DownloadInfo.STATE_DOWNLOAD) {
+            mAdapter.notifyItemChanged(adapterPos, DownloadAdapter.PAYLOAD_PROGRESS_OR_STATE);
+        } else {
+            mAdapter.notifyItemChanged(adapterPos);
         }
     }
 

@@ -33,6 +33,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.Executor;
 
 import okhttp3.Call;
@@ -201,6 +204,10 @@ public class ConacoTask<V> {
     }
 
     private static void putFromDataContainerToDiskCache(String key, ValueCache cache, DataContainer container) {
+        SimpleDiskCache diskCache = cache.getDiskCache();
+        if (diskCache != null && diskCache.contain(key)) {
+            return;
+        }
         InputStreamPipe pipe = container.get();
         if (pipe != null) {
             try {
@@ -231,9 +238,9 @@ public class ConacoTask<V> {
                     if (isp != null) {
                         value = mHelper.decode(isp,hardware);
                     }
-                    // Keep a copy in disk cache so recycled list items can reload
-                    // after DataContainer is dropped on view re-attach.
-                    if (value != null && mKey != null && mUseDiskCache) {
+                    // Keep a copy in disk cache only when container requests it (e.g. remote SMB),
+                    // avoiding duplicating local .thumb files into cacheDir.
+                    if (value != null && mKey != null && mUseDiskCache && mDataContainer.shouldCacheToDisk()) {
                         putFromDataContainerToDiskCache(mKey, mCache, mDataContainer);
                     }
                 }
@@ -347,153 +354,214 @@ public class ConacoTask<V> {
             return mDataContainer.save(is, body.contentLength(), mediaType, this);
         }
 
+        private static final int MAX_ATTEMPTS_PER_URL = 2;
+        private static final long RETRY_DELAY_MS = 200L;
+
         @Override
         protected V doInBackground(Void... params) {
-            if (isNotNecessary(this)) {
+            if (isNotNecessary(this) || mUrl == null || mUrl.isEmpty()) {
                 return null;
             }
 
-            V value;
-            InputStream is = null;
-            Response response = null;
-            try {
-                // 雪碧图校验来源。站点首页可以，完整的 /s/ 单页地址会返回 404。
-                String referer = refererFor(mUrl, mReferer);
-                Request request = new EhRequestBuilder(mUrl, referer)
-                        .header("Cache-Control", "no-cache")
-                        .header("Pragma", "no-cache")
-                        .header("Sec-Fetch-Dest", "image")
-                        .header("Sec-Fetch-Mode", "no-cors")
-                        .header("Sec-Fetch-Site", "cross-site")
-                        .build();
-                Log.d(TAG, "Download start url=" + mUrl
-                        + " referer=" + referer
-                        + " ua=" + request.header("User-Agent")
-                        + " host=" + request.header("Host"));
-                mCall = mOkHttpClient.newCall(request);
-
-                response = mCall.execute();
-                boolean fromCache = response.cacheResponse() != null;
-                boolean fromNetwork = response.networkResponse() != null;
-                // 失败页和 HTML 错误页不能写入磁盘，否则下次会把它们当成图片解码。
-                if (!response.isSuccessful()) {
-                    Log.w(TAG, "Download failed: HTTP " + response.code()
-                            + " cache=" + fromCache + " network=" + fromNetwork
-                            + " referer=" + referer
-                            + " url=" + mUrl
-                            + " body=" + previewBody(response));
-                    return null;
-                }
-                ResponseBody body = response.body();
-                if (body == null) {
-                    Log.w(TAG, "Download failed: empty body for " + mUrl);
-                    return null;
-                }
-                MediaType contentType = body.contentType();
-                if (contentType == null || !"image".equalsIgnoreCase(contentType.type())) {
-                    String bodyPreview = "";
+            List<String> candidateUrls = buildCandidateUrls(mUrl);
+            for (String url : candidateUrls) {
+                for (int attempt = 0; attempt < MAX_ATTEMPTS_PER_URL; attempt++) {
+                    if (isNotNecessary(this)) {
+                        return null;
+                    }
+                    boolean retryableFailure = false;
+                    InputStream is = null;
+                    Response response = null;
                     try {
-                        String text = body.string();
-                        bodyPreview = text.length() > 180 ? text.substring(0, 180) : text;
-                    } catch (Exception ignored) {
-                        bodyPreview = "<unreadable>";
-                    }
-                    Log.w(TAG, "Download failed: unexpected Content-Type "
-                            + (contentType != null ? contentType : "null")
-                            + " cache=" + fromCache + " network=" + fromNetwork
-                            + " referer=" + referer
-                            + " url=" + mUrl
-                            + " body=" + bodyPreview.replace('\n', ' '));
-                    return null;
-                }
-                Log.d(TAG, "Download ok type=" + contentType
-                        + " cache=" + fromCache + " network=" + fromNetwork
-                        + " len=" + body.contentLength() + " url=" + mUrl);
-                is = body.byteStream();
-
-                if (isNotNecessary(this)) {
-                    return null;
-                }
-
-                if ((mDataContainer == null || !mDataContainer.isEnabled()) && mKey != null) {
-                    if (putToDiskCache(is, body.contentLength())) {
-                        // Get object from disk cache
-                        value = mCache.getFromDisk(mKey,hardware);
-                        if (value == null) {
-                            // Maybe bad download, remove it from disk cache
-                            mCache.removeFromDisk(mKey);
-                        } else if (mUseMemoryCache && mHelper.useMemoryCache(mKey, value)) {
-                            // Put it to memory
-                            mCache.putToMemory(mKey, value);
+                        // 雪碧图校验来源。站点首页可以，完整的 /s/ 单页地址会返回 404。
+                        String referer = refererFor(url, mReferer);
+                        Request.Builder reqBuilder = new EhRequestBuilder(url, referer)
+                                .header("Sec-Fetch-Dest", "image")
+                                .header("Sec-Fetch-Mode", "no-cors")
+                                .header("Sec-Fetch-Site", "cross-site");
+                        if (attempt > 0 || isSpriteSheetUrl(url)) {
+                            reqBuilder.header("Cache-Control", "no-cache")
+                                    .header("Pragma", "no-cache");
                         }
-                        return value;
-                    } else {
-                        // Maybe bad download, remove it from disk cache
-                        mCache.removeFromDisk(mKey);
-                        return null;
-                    }
-                } else if (mDataContainer != null && mDataContainer.isEnabled()) {
-                    // Check url Moved
-                    HttpUrl requestHttpUrl = request.url();
-                    HttpUrl responseHttpUrl = response.request().url();
-                    if (!responseHttpUrl.equals(requestHttpUrl)) {
-                        mDataContainer.onUrlMoved(mUrl, responseHttpUrl.url().toString());
+                        Request request = reqBuilder.build();
+                        Log.d(TAG, "Download start url=" + url
+                                + " referer=" + referer
+                                + " attempt=" + (attempt + 1));
+                        mCall = mOkHttpClient.newCall(request);
+
+                        response = mCall.execute();
+                        boolean fromCache = response.cacheResponse() != null;
+                        boolean fromNetwork = response.networkResponse() != null;
+                        int code = response.code();
+                        // 失败页和 HTML 错误页不能写入磁盘，否则下次会把它们当成图片解码。
+                        if (!response.isSuccessful()) {
+                            Log.w(TAG, "Download failed: HTTP " + code
+                                    + " cache=" + fromCache + " network=" + fromNetwork
+                                    + " referer=" + referer
+                                    + " url=" + url
+                                    + " body=" + previewBody(response));
+                            retryableFailure = (code >= 500 || code == 429);
+                        } else {
+                            ResponseBody body = response.body();
+                            if (body == null) {
+                                Log.w(TAG, "Download failed: empty body for " + url);
+                            } else if (!isAcceptableImageBody(body)) {
+                                MediaType contentType = body.contentType();
+                                Log.w(TAG, "Download failed: unexpected Content-Type "
+                                        + (contentType != null ? contentType : "null")
+                                        + " cache=" + fromCache + " network=" + fromNetwork
+                                        + " referer=" + referer
+                                        + " url=" + url);
+                            } else {
+                                Log.d(TAG, "Download ok type=" + body.contentType()
+                                        + " cache=" + fromCache + " network=" + fromNetwork
+                                        + " len=" + body.contentLength() + " url=" + url);
+                                is = body.byteStream();
+
+                                if (isNotNecessary(this)) {
+                                    return null;
+                                }
+
+                                V value = saveAndDecodeResponse(url, request, response, body, is);
+                                if (value != null) {
+                                    return value;
+                                }
+                            }
+                        }
+                    } catch (Exception e) {
+                        retryableFailure = true;
+                        Log.w(TAG, "Download exception for " + url + " (attempt " + (attempt + 1) + ")", e);
+                    } finally {
+                        mCall = null;
+                        if (is == null && response != null) {
+                            response.close();
+                        }
+                        try {
+                            if (is != null) {
+                                is.close();
+                            }
+                        } catch (IOException e) {
+                            // Ignore
+                        }
                     }
 
-                    // Put to data container
-                    if (!putToDataContainer(is, body)) {
+                    if (!retryableFailure || attempt + 1 >= MAX_ATTEMPTS_PER_URL || isNotNecessary(this)) {
+                        break;
+                    }
+                    try {
+                        Thread.sleep(RETRY_DELAY_MS);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
                         return null;
                     }
+                }
+            }
+            return null;
+        }
 
-                    // Get value from data container
-                    InputStreamPipe isp = mDataContainer.get();
-                    if (isp == null) {
-                        return null;
-                    }
-                    value = mHelper.decode(isp,hardware);
+        private V saveAndDecodeResponse(String url, Request request, Response response,
+                                        ResponseBody body, InputStream is) {
+            if ((mDataContainer == null || !mDataContainer.isEnabled()) && mKey != null) {
+                if (putToDiskCache(is, body.contentLength())) {
+                    V value = mCache.getFromDisk(mKey, hardware);
                     if (value == null) {
-                        mDataContainer.remove();
-                    } else if (mKey != null) {
-                        // Put to disk cache
-                        putFromDataContainerToDiskCache(mKey, mCache, mDataContainer);
-
-                        if (mUseMemoryCache && mHelper.useMemoryCache(mKey, value)) {
-                            // Put it to memory
-                            mCache.putToMemory(mKey, value);
-                        }
+                        mCache.removeFromDisk(mKey);
+                    } else if (mUseMemoryCache && mHelper.useMemoryCache(mKey, value)) {
+                        mCache.putToMemory(mKey, value);
                     }
                     return value;
                 } else {
+                    mCache.removeFromDisk(mKey);
                     return null;
                 }
-            } catch (Exception e) {
-                Log.w(TAG, "Download exception for " + mUrl, e);
-                return null;
-            } finally {
-                mCall = null;
-                if (is == null && response != null) {
-                    response.close();
+            } else if (mDataContainer != null && mDataContainer.isEnabled()) {
+                HttpUrl requestHttpUrl = request.url();
+                HttpUrl responseHttpUrl = response.request().url();
+                if (!responseHttpUrl.equals(requestHttpUrl)) {
+                    mDataContainer.onUrlMoved(url, responseHttpUrl.url().toString());
                 }
-                try {
-                    if (is != null) {
-                        is.close();
+
+                if (!putToDataContainer(is, body)) {
+                    return null;
+                }
+
+                InputStreamPipe isp = mDataContainer.get();
+                if (isp == null) {
+                    return null;
+                }
+                V value = mHelper.decode(isp, hardware);
+                if (value == null) {
+                    mDataContainer.remove();
+                } else if (mKey != null) {
+                    putFromDataContainerToDiskCache(mKey, mCache, mDataContainer);
+
+                    if (mUseMemoryCache && mHelper.useMemoryCache(mKey, value)) {
+                        mCache.putToMemory(mKey, value);
                     }
-                } catch (IOException e) {
-                    // Ignore
+                }
+                return value;
+            }
+            return null;
+        }
+
+        private static boolean isSpriteSheetUrl(@Nullable String url) {
+            return url != null && url.contains(".hath.network/c");
+        }
+
+        private static List<String> buildCandidateUrls(String url) {
+            List<String> urls = new ArrayList<>(2);
+            urls.add(url);
+            if (!isSpriteSheetUrl(url)) {
+                try {
+                    String fixed = EhUrl.getFixedPreviewThumbUrl(url);
+                    if (fixed != null && !fixed.equals(url)
+                            && (fixed.startsWith("http://") || fixed.startsWith("https://"))) {
+                        urls.add(fixed);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
+            return urls;
+        }
+
+        private static boolean isAcceptableImageBody(ResponseBody body) {
+            MediaType contentType = body.contentType();
+            if (contentType == null) {
+                return true;
+            }
+            String type = contentType.type();
+            if ("image".equalsIgnoreCase(type)) {
+                return true;
+            }
+            if ("application".equalsIgnoreCase(type)) {
+                String subtype = contentType.subtype();
+                return subtype != null && subtype.toLowerCase(Locale.US).contains("octet-stream");
+            }
+            return false;
         }
 
         /**
          * hath.network 的 /c 雪碧图只接受站点来源（如 https://e-hentai.org/）。
-         * 其它图片沿用调用方传入的 Referer，没有则退回站点来源。
+         * exhentai / e-hentai 图片按目标域名匹配来源，避免跨站点时 Referer 不一致。
          */
         private static String refererFor(String url, String referer) {
-            if (url != null && url.contains(".hath.network/c")) {
+            if (isSpriteSheetUrl(url)) {
                 return EhUrl.getHost();
             }
             if (referer != null && !referer.isEmpty()) {
                 return referer;
+            }
+            if (url != null) {
+                HttpUrl parsed = HttpUrl.parse(url);
+                if (parsed != null) {
+                    String host = parsed.host().toLowerCase(Locale.US);
+                    if (host.equals(EhUrl.DOMAIN_EX) || host.endsWith("." + EhUrl.DOMAIN_EX)) {
+                        return EhUrl.HOST_EX;
+                    }
+                    if (host.equals(EhUrl.DOMAIN_E) || host.endsWith("." + EhUrl.DOMAIN_E)) {
+                        return EhUrl.HOST_E;
+                    }
+                }
             }
             return EhUrl.getHost();
         }

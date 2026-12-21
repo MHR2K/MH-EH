@@ -49,4 +49,12 @@ public interface DataContainer {
      * Remove saved stuff
      */
     void remove();
+
+    /**
+     * Whether decoded bytes from this container should also be mirrored into Conaco's disk cache.
+     * Local download files already reside on disk and can skip duplicate caching.
+     */
+    default boolean shouldCacheToDisk() {
+        return true;
+    }
 }

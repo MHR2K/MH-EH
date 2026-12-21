@@ -28,6 +28,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.TransitionDrawable;
 import android.os.Build;
+import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.view.View;
@@ -75,6 +76,7 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
     private DataContainer mDataContainer;
     private boolean mUseNetwork;
     private boolean mHardware;
+    private String mReferer;
     private int mOffsetX = Integer.MIN_VALUE;
     private int mOffsetY = Integer.MIN_VALUE;
     private int mClipWidth = Integer.MIN_VALUE;
@@ -85,8 +87,23 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
     private boolean secondTry = false;
     @Nullable
     private DownloadInfo downloadInfo = null;
+    @Nullable
+    private OnImageLoadedListener mOnImageLoadedListener;
 
     private int mRequestId = IntIdGenerator.INVALID_ID;
+
+    public interface OnImageLoadedListener {
+        void onImageLoaded(@NonNull Image image, int source);
+    }
+
+    public void setOnImageLoadedListener(@Nullable OnImageLoadedListener listener) {
+        mOnImageLoadedListener = listener;
+    }
+
+    public void setDownloadInfo(@Nullable DownloadInfo info, boolean enableSecondTry) {
+        this.downloadInfo = info;
+        this.secondTry = enableSecondTry && info != null;
+    }
 
     public LoadImageView(Context context) {
         super(context);
@@ -132,7 +149,7 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
             if (mFailed) {
                 onFailure();
             } else if (mTaskId == Unikery.INVALID_ID) /* if (!mConaco.isLoading(mTaskId)) TODO Update Conaco */ {
-                load(mKey, mUrl, mDataContainer, mUseNetwork, mHardware);
+                load(mKey, mUrl, mDataContainer, mUseNetwork, mHardware, mReferer);
             }
         }
     }
@@ -296,6 +313,7 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
 
     public void load(String key, String url, boolean useNetwork, DownloadInfo downloadInfo) {
         this.downloadInfo = downloadInfo;
+        this.secondTry = downloadInfo != null;
         load(key, url, useNetwork);
     }
 
@@ -315,7 +333,14 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
 
     public void load(String key, String url, DataContainer dataContainer, boolean useNetwork,
             boolean hardware, String referer) {
-        if (url == null || key == null) {
+        boolean hasHttpUrl = url != null && (url.startsWith("http://") || url.startsWith("https://"));
+        boolean effectiveUseNetwork = useNetwork && hasHttpUrl;
+        if (!hasHttpUrl && key == null && dataContainer == null) {
+            unload();
+            return;
+        }
+        if (url == null && key == null && dataContainer == null) {
+            unload();
             return;
         }
 
@@ -326,21 +351,34 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
         mKey = key;
         mUrl = url;
         mDataContainer = dataContainer;
-        mUseNetwork = useNetwork;
+        mUseNetwork = effectiveUseNetwork;
         mHardware = hardware;
+        mReferer = referer;
 
         ConacoTask.Builder<Image> builder = new ConacoTask.Builder<Image>()
                 .setUnikery(this)
                 .setKey(key)
-                .setUrl(url)
+                .setUrl(hasHttpUrl ? url : null)
                 .setReferer(referer)
-                .setUseNetwork(useNetwork)
+                .setUseNetwork(effectiveUseNetwork)
                 .setHardware(hardware);
         if (dataContainer!=null){
             builder.setDataContainer(dataContainer);
         }
 
-        mConaco.load(builder);
+        resolveConaco(key).load(builder);
+    }
+
+    @NonNull
+    private Conaco<Image> resolveConaco(@Nullable String key) {
+        Conaco<Image> target = EhCacheKeyFactory.isThumbKey(key)
+                ? EhApplication.getThumbConaco(getContext())
+                : EhApplication.getConaco(getContext());
+        if (mConaco != null && mConaco != target) {
+            mConaco.cancel(this);
+        }
+        mConaco = target;
+        return target;
     }
 
     public void load(Drawable drawable) {
@@ -362,6 +400,7 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
         mKey = null;
         mUrl = null;
         mDataContainer = null;
+        mReferer = null;
         clearDrawable();
     }
 
@@ -422,6 +461,10 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
             setImageDrawable(drawable);
         }
 
+        if (mOnImageLoadedListener != null) {
+            mOnImageLoadedListener.onImageLoaded(value, source);
+        }
+
         return true;
     }
 
@@ -438,17 +481,11 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
 
         onPreSetImageDrawable(drawable, true);
         setImageDrawable(drawable);
-        if (mRetryType == RETRY_TYPE_CLICK) {
-            setOnClickListener(this);
-        } else if (mRetryType == RETRY_TYPE_LONG_CLICK) {
-            setOnLongClickListener(this);
-        } else {
-            if (secondTry && downloadInfo != null) {
-                Context context = this.getContext();
-                if (EhApplication.getInstance().containGlobalStuff(mRequestId)) {
-                    // request exist
-                    return;
-                }
+        if (secondTry && downloadInfo != null && downloadInfo.gid > 0
+                && !TextUtils.isEmpty(downloadInfo.token) && downloadInfo.archiveUri == null) {
+            secondTry = false;
+            Context context = this.getContext();
+            if (!EhApplication.getInstance().containGlobalStuff(mRequestId)) {
                 String detailUrl = EhUrl.getGalleryDetailUrl(downloadInfo.gid, downloadInfo.token);
                 GalleryDetailCallback callback = new GalleryDetailCallback(context);
                 mRequestId = ((EhApplication) context.getApplicationContext()).putGlobalStuff(callback);
@@ -458,6 +495,12 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
                         .setCallback(callback);
                 EhApplication.getEhClient(context).execute(request);
             }
+        }
+        if (mRetryType == RETRY_TYPE_CLICK) {
+            setOnClickListener(this);
+        } else if (mRetryType == RETRY_TYPE_LONG_CLICK) {
+            setOnLongClickListener(this);
+        } else {
             // Can't retry, so release
             mKey = null;
             mUrl = null;
@@ -503,12 +546,12 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
 
     @Override
     public void onClick(@NonNull View v) {
-        load(mKey, mUrl, true);
+        load(mKey, mUrl, mDataContainer, true, mHardware, mReferer);
     }
 
     @Override
     public boolean onLongClick(@NonNull View v) {
-        load(mKey, mUrl, true);
+        load(mKey, mUrl, mDataContainer, true, mHardware, mReferer);
         return true;
     }
 
@@ -537,16 +580,17 @@ public class LoadImageView extends FixedAspectImageView implements Unikery<Image
         @Override
         public void onSuccess(GalleryDetail result) {
             ehApplication.removeGlobalStuff(this);
-            secondTry = true;
-            if (context == null||result == null || downloadInfo == null) {
+            if (context == null || result == null || downloadInfo == null) {
                 return;
             }
             // Put gallery detail to cache
             EhApplication.getGalleryDetailCache(context).put(result.gid, result);
-            if (downloadInfo.gid == result.gid && !downloadInfo.thumb.equals(result.thumb)) {
+            if (downloadInfo.gid == result.gid && !TextUtils.isEmpty(result.thumb)
+                    && !TextUtils.equals(downloadInfo.thumb, result.thumb)) {
                 downloadInfo.updateInfo(result);
                 EhDB.putDownloadInfo(downloadInfo);
-                load(EhCacheKeyFactory.getThumbKey(downloadInfo.gid), downloadInfo.thumb, true);
+                load(EhCacheKeyFactory.getThumbKey(downloadInfo.gid), downloadInfo.thumb,
+                        mDataContainer, true, mHardware, mReferer);
             }
         }
 

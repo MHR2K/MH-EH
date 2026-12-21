@@ -293,6 +293,10 @@ public class GalleryUpdater {
             }
             // 删除旧版本的 .ehviewer、.thumb、ComicInfo.xml、残留 .cbz 及临时文件
             cleanupOldDirArtifacts(oldDir);
+            DownloadGalleryMetaHelper.invalidateThumbVerification(oldInfo.gid);
+            if (newGid != oldInfo.gid) {
+                DownloadGalleryMetaHelper.invalidateThumbVerification(newGid);
+            }
             if (!oldDirname.equals(newDirname)) {
                 Log.i(TAG, "Step 5: Renaming directory: " + oldDirname + " -> " + newDirname);
                 if (!oldDir.renameTo(newDirname)) {

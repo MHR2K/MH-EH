@@ -65,6 +65,8 @@ import androidx.transition.TransitionInflater;
 
 import com.hippo.android.resource.AttrResources;
 import com.hippo.beerbelly.BeerBelly;
+import com.hippo.conaco.DataContainer;
+import com.hippo.conaco.Unikery;
 import com.hippo.drawable.RoundSideRectDrawable;
 import com.hippo.drawerlayout.DrawerLayout;
 import com.hippo.ehviewer.Analytics;
@@ -95,7 +97,9 @@ import com.hippo.ehviewer.client.parser.GalleryDetailUrlParser;
 import com.hippo.ehviewer.client.parser.RateGalleryParser;
 import com.hippo.ehviewer.dao.DownloadInfo;
 import com.hippo.ehviewer.dao.Filter;
+import com.hippo.ehviewer.download.DownloadGalleryMetaHelper;
 import com.hippo.ehviewer.download.DownloadManager;
+import com.hippo.ehviewer.spider.SpiderDen;
 import com.hippo.ehviewer.spider.SpiderQueen;
 import com.hippo.ehviewer.ui.CommonOperations;
 import com.hippo.ehviewer.ui.GalleryActivity;
@@ -110,6 +114,7 @@ import com.hippo.ehviewer.ui.scene.GalleryPreviewsScene;
 import com.hippo.ehviewer.ui.scene.TransitionNameFactory;
 import com.hippo.ehviewer.ui.scene.download.DownloadsScene;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadBatchActions;
+import com.hippo.ehviewer.ui.scene.download.part.ThumbDataContainer;
 import com.hippo.ehviewer.ui.scene.gallery.list.FavoritesScene;
 import com.hippo.ehviewer.ui.scene.gallery.list.GalleryListScene;
 import com.hippo.ehviewer.ui.scene.gallery.list.GalleryListSceneDialog;
@@ -1142,7 +1147,7 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
 
         if ((ACTION_GALLERY_INFO.equals(mAction) || ACTION_DOWNLOAD_GALLERY_INFO.equals(mAction)) && mGalleryInfo != null) {
             GalleryInfo gi = mGalleryInfo;
-            mThumb.load(EhCacheKeyFactory.getThumbKey(gi.gid), gi.thumb);
+            loadDetailCoverThumb(gi.gid, gi.thumb, true);
             mTitle.setText(EhUtils.getSuitableTitle(gi));
             mUploader.setText(gi.uploader);
             mCategory.setText(EhUtils.getCategory(gi.category));
@@ -1309,16 +1314,11 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
                 mHaveOldVersion.setVisibility(View.GONE);
             }
         }
-        if (null == mGalleryInfo) {
-            mThumb.load(EhCacheKeyFactory.getThumbKey(gd.gid), gd.thumb);
-        } else {
-            if (useNetWorkLoadThumb) {
-                mThumb.load(EhCacheKeyFactory.getThumbKey(gd.gid), gd.thumb);
-                useNetWorkLoadThumb = false;
-            } else {
-                mThumb.load(EhCacheKeyFactory.getThumbKey(gd.gid), gd.thumb, false);
-            }
-        }
+        boolean shouldReloadThumb = (mGalleryInfo == null)
+                || useNetWorkLoadThumb
+                || (!isEmpty(gd.thumb) && !Objects.equals(mGalleryInfo.thumb, gd.thumb));
+        useNetWorkLoadThumb = false;
+        loadDetailCoverThumb(gd.gid, gd.thumb, shouldReloadThumb);
 
         mTitle.setText(EhUtils.getSuitableTitle(gd));
         mUploader.setText(gd.uploader);
@@ -1351,6 +1351,23 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
         bindTags(gd.tags);
         bindComments(gd.comments != null ? gd.comments.comments : null);
         bindPreviews(gd);
+    }
+
+    private void loadDetailCoverThumb(long gid, @Nullable String thumbUrl, boolean forceReload) {
+        if (mThumb == null) {
+            return;
+        }
+        Context context = getEHContext();
+        DownloadInfo dlInfo = mDownloadInfo;
+        if (dlInfo == null && context != null) {
+            dlInfo = EhApplication.getDownloadManager(context).getDownloadInfo(gid);
+        }
+        DataContainer container = (dlInfo != null && dlInfo.archiveUri == null && context != null)
+                ? new ThumbDataContainer(context, dlInfo, null)
+                : null;
+        if (forceReload || mThumb.mFailed || (mThumb.getDrawable() == null && mThumb.getTaskId() == Unikery.INVALID_ID)) {
+            mThumb.load(EhCacheKeyFactory.getThumbKey(gid), thumbUrl, container, true, false);
+        }
     }
 
     public void bindArchiverProgress(GalleryDetail gd) {
@@ -1759,13 +1776,27 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
         if (null == temp) {
             return;
         }
-        BeerBelly beerBelly = EhApplication.getConaco(context).getBeerBelly();
+        BeerBelly thumbBeerBelly = EhApplication.getThumbConaco(context).getBeerBelly();
+        BeerBelly legacyBeerBelly = EhApplication.getConaco(context).getBeerBelly();
 
         OutputStream os = null;
         try {
             os = new FileOutputStream(temp);
-            if (beerBelly.pullFromDiskCache(EhCacheKeyFactory.getThumbKey(gid), os)) {
-//            if (beerBelly.pullRawFromDisk(EhCacheKeyFactory.getThumbKey(gid), os)) {
+            boolean pulled = thumbBeerBelly.pullFromDiskCache(EhCacheKeyFactory.getThumbKey(gid), os)
+                    || legacyBeerBelly.pullFromDiskCache(EhCacheKeyFactory.getLegacyThumbKey(gid), os);
+            if (!pulled && mDownloadInfo != null) {
+                UniFile dir = SpiderDen.getExistingGalleryDownloadDir(mDownloadInfo);
+                UniFile localThumb = dir != null ? DownloadGalleryMetaHelper.findThumbFile(dir) : null;
+                if (DownloadGalleryMetaHelper.isValidThumbFile(localThumb)) {
+                    try (java.io.InputStream is = localThumb.openInputStream()) {
+                        IOUtils.copy(is, os);
+                        os.flush();
+                        pulled = true;
+                    } catch (Exception ignore) {
+                    }
+                }
+            }
+            if (pulled) {
                 ListUrlBuilder lub = new ListUrlBuilder();
                 lub.setMode(ListUrlBuilder.MODE_IMAGE_SEARCH);
                 lub.setImagePath(temp.getPath());

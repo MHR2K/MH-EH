@@ -34,6 +34,7 @@ import android.view.View;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.hippo.conaco.Conaco;
 import com.hippo.conaco.ConacoTask;
@@ -41,6 +42,7 @@ import com.hippo.conaco.Unikery;
 import com.hippo.drawable.PreciselyClipDrawable;
 import com.hippo.ehviewer.EhApplication;
 import com.hippo.ehviewer.R;
+import com.hippo.ehviewer.client.EhCacheKeyFactory;
 import com.hippo.lib.image.Image;
 import com.hippo.util.DrawableManager;
 
@@ -231,7 +233,19 @@ public class LoadImageViewNew extends FixedAspectImageView implements Unikery<Im
                 .setKey(key)
                 .setUrl(url)
                 .setUseNetwork(useNetwork);
-        mConaco.load(builder);
+        resolveConaco(key).load(builder);
+    }
+
+    @NonNull
+    private Conaco<Image> resolveConaco(@Nullable String key) {
+        Conaco<Image> target = EhCacheKeyFactory.isThumbKey(key)
+                ? EhApplication.getThumbConaco(getContext())
+                : EhApplication.getConaco(getContext());
+        if (mConaco != null && mConaco != target) {
+            mConaco.cancel(this);
+        }
+        mConaco = target;
+        return target;
     }
 
     public void load(Drawable drawable) {

@@ -136,6 +136,7 @@ public class EhApplication extends RecordingApplication {
     private Cache mOkHttpCache;
     private ImageBitmapHelper mImageBitmapHelper;
     private Conaco<Image> mConaco;
+    private volatile Conaco<Image> mThumbConaco;
     private LruCache<Long, GalleryDetail> mGalleryDetailCache;
     private SimpleDiskCache mSpiderInfoCache;
     private com.hippo.ehviewer.spider.SpiderInfoRepository mSpiderInfoRepository;
@@ -804,23 +805,60 @@ public class EhApplication extends RecordingApplication {
         return Math.min(20 * 1024 * 1024, (int) OSUtils.getAppMaxMemory());
     }
 
+    private static int getThumbMemoryCacheMaxSize() {
+        long maxMemory = OSUtils.getAppMaxMemory();
+        int quarter = (int) Math.min(48L * 1024L * 1024L, maxMemory / 4L);
+        return Math.max(getMemoryCacheMaxSize(), quarter);
+    }
+
     @NonNull
     public static Conaco<Image> getConaco(@NonNull Context context) {
         EhApplication application = ((EhApplication) context.getApplicationContext());
         if (application.mConaco == null) {
-            Conaco.Builder<Image> builder = new Conaco.Builder<>();
-            builder.hasMemoryCache = true;
-            builder.memoryCacheMaxSize = getMemoryCacheMaxSize();
-            builder.hasDiskCache = true;
-            builder.diskCacheDir = new File(context.getCacheDir(), "thumb");
-            builder.diskCacheMaxSize = 320 * 1024 * 1024; // 320MB
-            builder.okHttpClient = getOkHttpClient(context);
-//            builder.okHttpClient = getImageOkHttpClient(context);
-            builder.objectHelper = getImageBitmapHelper(context);
-            builder.debug = DEBUG_CONACO;
-            application.mConaco = builder.build();
+            synchronized (application) {
+                if (application.mConaco == null) {
+                    Conaco.Builder<Image> builder = new Conaco.Builder<>();
+                    builder.hasMemoryCache = true;
+                    builder.memoryCacheMaxSize = getMemoryCacheMaxSize();
+                    builder.hasDiskCache = true;
+                    builder.diskCacheDir = new File(application.getCacheDir(), "thumb");
+                    builder.diskCacheMaxSize = 192 * 1024 * 1024; // 192MB 专供预览与正文插图
+                    builder.okHttpClient = getOkHttpClient(application);
+                    builder.objectHelper = getImageBitmapHelper(application);
+                    builder.debug = DEBUG_CONACO;
+                    application.mConaco = builder.build();
+                }
+            }
         }
         return application.mConaco;
+    }
+
+    /**
+     * 封面专用 Conaco 实例：与预览图/雪碧图隔离内存与临时缓存，避免预览大图挤掉最近浏览封面。
+     */
+    @NonNull
+    public static Conaco<Image> getThumbConaco(@NonNull Context context) {
+        EhApplication application = ((EhApplication) context.getApplicationContext());
+        Conaco<Image> thumbConaco = application.mThumbConaco;
+        if (thumbConaco == null) {
+            synchronized (application) {
+                thumbConaco = application.mThumbConaco;
+                if (thumbConaco == null) {
+                    Conaco.Builder<Image> builder = new Conaco.Builder<>();
+                    builder.hasMemoryCache = true;
+                    builder.memoryCacheMaxSize = getThumbMemoryCacheMaxSize();
+                    builder.hasDiskCache = true;
+                    builder.diskCacheDir = new File(application.getCacheDir(), "thumb_cover");
+                    builder.diskCacheMaxSize = 128 * 1024 * 1024; // 128MB 临时封面缓存
+                    builder.okHttpClient = getOkHttpClient(application);
+                    builder.objectHelper = getImageBitmapHelper(application);
+                    builder.debug = DEBUG_CONACO;
+                    thumbConaco = builder.build();
+                    application.mThumbConaco = thumbConaco;
+                }
+            }
+        }
+        return thumbConaco;
     }
 
 
